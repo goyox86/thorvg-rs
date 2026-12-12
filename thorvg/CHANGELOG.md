@@ -10,6 +10,185 @@ version (`0.y`), per SemVer's `0.x` rule.
 The companion `thorvg-sys` FFI crate is versioned independently — see
 [`thorvg-sys/CHANGELOG.md`](../thorvg-sys/CHANGELOG.md).
 
+## [0.7.0] - 2026-12-12
+
+Tracks **ThorVG 1.1.4** via `thorvg-sys 0.5.0`. A **minor** (breaking)
+bump:
+
+- **`draw(false)` redraws only what changed** on a `SwCanvas` created
+  with `EngineOption::Default` (the default) or `SmartRender`, because
+  the bundled engine is now built with partial rendering. Code compiles
+  unchanged but can render differently, so check this one by hand.
+- `Picture::load_data_static` and `Picture::load_raw_static` take
+  `&'static mut` buffers, and `load_data_static` requires a trailing
+  NUL byte (see Fixed).
+- `BorrowedGradient` gains a `Conic` variant and becomes
+  `#[non_exhaustive]`, which breaks exhaustive matches on it.
+- The `thorvg-sys` dependency crosses its breaking `0.4 → 0.5` boundary
+  (re-exposed through `Paint::raw` / `Paint::into_raw`).
+
+Everything else is additive. See **Migrating from 0.6** below.
+
+### Migrating from 0.6
+
+**Canvases that draw with `draw(false)`.** On a `SwCanvas` created with
+`EngineOption::Default` or `EngineOption::SmartRender`, `draw(false)`
+used to clear nothing: paints were drawn over whatever the target held.
+It now clears the areas that changed since the previous draw to
+transparent, repaints them, and leaves the rest of the target alone. The
+first draw after `set_target` still paints everything without clearing.
+
+- Nothing changes if you draw with `draw(true)` or `render()`, if the
+  canvas uses `EngineOption::None` or `EngineOption::Aliased`, or on
+  `GlCanvas` / `WgCanvas`.
+- You are affected if you call `draw(false)` more than once on the same
+  target and paint into it yourself (a background, an overlay), modify
+  it between draws (say, converting its pixels in place for a display),
+  or rely on earlier frames staying visible.
+- To keep the 0.6 behaviour, create the canvas with
+  `EngineOption::None`:
+
+  ```rust
+  let mut canvas = engine.sw_canvas(EngineOption::None)?;
+  ```
+
+- To benefit, draw with `draw(false)` and, between `draw` and `sync`,
+  copy only `canvas.dirty_regions()?` to the screen. Draws that change
+  little of the target then also rasterize less.
+
+**`Picture::load_data_static`.** It takes `&'static mut [u8]` ending in
+a NUL byte. For read-only data such as `include_bytes!`, switch to
+`load_data`, which copies:
+
+```rust
+// 0.6
+pic.load_data_static(include_bytes!("logo.svg"), MimeType::Svg, None)?;
+// 0.7
+pic.load_data(include_bytes!("logo.svg"), MimeType::Svg, None)?;
+```
+
+To keep handing thorvg the buffer without a copy, give it a writable
+one that it keeps for good:
+
+```rust
+let mut buf = bytes.to_vec();
+buf.push(0);
+pic.load_data_static(buf.leak(), MimeType::Svg, None)?;
+```
+
+**`Picture::load_raw_static`.** It takes `&'static mut [u32]`, for
+example from `Vec::leak` or a `StaticCell`; thorvg may convert the
+pixels in place. For read-only data, switch to `load_raw`, which
+copies.
+
+**Matches on `BorrowedGradient`.** Add a wildcard arm, and a
+`BorrowedGradient::Conic(_)` arm if you read conic gradients.
+
+**Direct `thorvg-sys` users** (for example through `Paint::raw`). Bump
+`thorvg-sys` to `0.5` together with `thorvg`: `thorvg-sys` declares
+`links = "thorvg"`, so Cargo rejects a dependency graph that holds both
+`0.4` and `0.5`. In the raw API, `tvg_picture_set_asset_resolver` takes
+a fourth argument, `fallback` (`true` keeps the previous behaviour), and
+matches on `Tvg_Type` or `Tvg_Colorspace` need the new variants.
+
+**Behaviour changes that need no code change:**
+
+- `set_asset_resolver` and `clear_asset_resolver` on a picture that is
+  already loaded still return `Error::InsufficientCondition`, but leave
+  the installed closure in place, as thorvg keeps calling it. They used
+  to drop it (see Fixed).
+- A loaded picture with an asset resolver that is handed to a canvas or
+  scene leaks its closure.
+- `Text::glyph_metrics` measures a character missing from the font as
+  the font's missing-glyph box instead of returning
+  `Error::InvalidArguments`.
+- From the engine: `Picture::set_size` called after the picture's first
+  draw now takes effect, and a picture's `Paint::bounds` and
+  `Paint::bounds_obb` account for `Picture::set_origin`.
+
+### Added
+
+- **`ConicGradient`** and **`Thorvg::conic_gradient`** — a gradient
+  that sweeps one full turn clockwise around a center point, starting
+  at a given angle (`set_conic` / `conic`). Applied with
+  **`Shape::set_conic_gradient`**, **`Shape::set_stroke_conic_gradient`**
+  and **`Text::set_conic_gradient`**; read back through
+  **`BorrowedGradient::Conic`** / **`BorrowedConicGradient`**.
+  **`PaintType::ConicGradient`** reports the new kind (`PaintType` is
+  `#[non_exhaustive]`, so this is additive).
+- **`MotionBlur`** and **`Scene::add_motion_blur_effect`** — a centered
+  linear motion blur scene effect, with the same construction styles as
+  `DropShadow`.
+- **`Region`** and **`dirty_regions`** on `SwCanvas`, `GlCanvas`,
+  `WgCanvas` and the `Canvas` trait — the regions the current draw
+  repaints, readable between `draw` and `sync`, for copying only the
+  changed parts of the target to the screen. `Canvas` is sealed, so the
+  new trait method is additive.
+- **`ColorSpace::XBGR8888`** / **`ColorSpace::XRGB8888`** — opaque
+  32-bit formats. `Picture::load_raw` draws such an image over the
+  pixels it covers without blending; `WgCanvas` accepts `XBGR8888` as a
+  surface target. The software canvas rejects both as a target with
+  `Error::NotSupported`.
+- **`Picture::set_overriding_asset_resolver`** — an asset resolver that
+  is asked before ThorVG resolves the asset itself.
+- **`Picture::load_pixels_static`** — raw image data whose rows are
+  padded to a stride, without copying.
+- **`Text::glyph_count`** — the number of glyphs in the laid-out text.
+
+All of these but `load_pixels_static` are marked experimental upstream.
+
+### Changed
+
+- **Partial rendering.** The bundled engine is built with partial
+  rendering, so `draw(false)` on a `SwCanvas` created with
+  `EngineOption::Default` or `SmartRender` clears and repaints only what
+  changed since the previous draw (see Migrating from 0.6). The
+  `EngineOption`, `draw`, `dirty_regions` and `set_target` docs describe
+  it; the `EngineOption` docs had claimed partial redraw was already on
+  with `Default`, which was not true of the vendored build.
+- **`thorvg-sys` dependency `0.4.0` → `0.5.0`** (now bundles ThorVG
+  1.1.4).
+- **`BorrowedGradient` is `#[non_exhaustive]`** and has a new `Conic`
+  variant. Its docs had called the set of gradient kinds closed;
+  ThorVG added one, and a later release may add more.
+- **`Picture::set_asset_resolver`** documents the order ThorVG has
+  always used: it resolves an image itself (embedded data, then the
+  referenced file) and asks the closure only when that fails. The docs
+  had said the closure came first.
+- **`Text::glyph_metrics`** measures a character the font lacks as its
+  missing-glyph box (ThorVG 1.1.4) instead of returning
+  `Error::InvalidArguments`.
+
+### Fixed
+
+- **`Picture::load_data_static` and `Picture::load_raw_static` were
+  unsound.** ThorVG modifies a buffer it borrows: the Lottie loader
+  parses JSON in place, and raw images are converted to the canvas's
+  channel order or premultiplied in place. The SVG and Lottie loaders
+  also read borrowed input up to a NUL byte, past the end of the slice.
+  Through a `&'static [u8]` such as `include_bytes!` data this was
+  undefined behaviour, and a segfault when the data sat in read-only
+  memory. Both now take `&'static mut` buffers, and `load_data_static`
+  requires the data to end with a NUL byte, rejecting it with
+  `Error::InvalidArguments` otherwise. Read-only data goes through
+  `load_data` / `load_raw`, which copy.
+- **Replacing or clearing an asset resolver after loading freed the
+  closure ThorVG still called.** ThorVG refuses the change once the
+  picture is loaded, but `set_asset_resolver` and
+  `clear_asset_resolver` dropped the installed closure anyway, so the
+  next asset resolution used freed memory. The closure is now dropped
+  only once ThorVG has let go of it: after it accepts the change, or
+  after the picture is destroyed. A loaded picture handed to a canvas or
+  scene keeps its resolver in ThorVG, so its closure is leaked rather
+  than freed.
+
+Inherited from the engine bump: six Lottie security advisories
+(GHSA-7m5w-c3mj-r673, high; GHSA-p53f-r8c4-vfpf, medium;
+GHSA-p88x-f767-g2qp, GHSA-ggr5-pgqr-5hmh, GHSA-72m2-xw35-rrv3 and
+GHSA-693j-3439-j9m5, low), CPU gradient and scene effect fixes, a
+picture size set after the first draw being ignored, and Lottie, SVG
+and text fixes. See the `thorvg-sys` 0.5.0 changelog for details.
+
 ## [0.6.0] - 2026-10-13
 
 Tracks **ThorVG 1.1.2** via `thorvg-sys 0.4.0`. The crate's own API is

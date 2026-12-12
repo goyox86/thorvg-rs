@@ -11,6 +11,121 @@ bundling ThorVG `1.0.5`. Because the crate is `0.x`, a **minor** bump is
 breaking; the safe [`thorvg`](../thorvg/CHANGELOG.md) crate's dependency
 moves in lockstep.
 
+## [0.5.0+thorvg-1.1.4] - 2026-12-12
+
+Bumps the vendored engine to **ThorVG 1.1.4** and regenerates the FFI.
+A **minor** (breaking) bump:
+
+- `tvg_picture_set_asset_resolver` takes a new `fallback` argument.
+- `Tvg_Type` gains `TVG_TYPE_CONIC_GRAD` and `Tvg_Colorspace` gains two
+  variants, which breaks exhaustive matches on either enum.
+- The vendored engine is built with partial rendering, which changes
+  what `tvg_canvas_draw(canvas, false)` paints on software canvases (see
+  Changed). Code compiles unchanged, so check this one by hand.
+
+Every other binding change is an addition.
+
+### Changed
+
+- **Bundled ThorVG 1.1.2 → 1.1.4**, skipping 1.1.3, which fails to
+  build for 32-bit RISC-V. The vendored submodule tracks the rebased
+  `bare-metal/v1.1.4` patch branch; the seven-patch series applied
+  unchanged and `THORVG_VERSION_STRING` is updated to match. Upstream's
+  new locks around engine init / term are `StrictKey`s, which are inert
+  on the no-thread (bare-metal) path.
+- **Source layout.** ThorVG 1.1.4 moved `src/loaders/*` and
+  `src/savers/*` into `src/modules/*`; `build.rs` follows, so a tree
+  named by `THORVG_SRC` must use the 1.1.4 layout.
+- **Partial rendering compiled in.** `config.h` defines
+  `THORVG_PARTIAL_RENDER_SUPPORT`, as meson's `partial` option (on by
+  default) does, so vendored builds now match upstream and system
+  builds. A software canvas created with `TVG_ENGINE_OPTION_DEFAULT` or
+  `TVG_ENGINE_OPTION_SMART_RENDER` tracks what changes between draws:
+  `tvg_canvas_draw(canvas, false)` then clears (to transparent) and
+  repaints only the changed regions and leaves the rest of the target
+  alone, where it used to clear nothing at all, and
+  `tvg_canvas_get_dirty_regions` reports those regions instead of the
+  whole target. `tvg_canvas_draw(canvas, true)`, the first draw after
+  `tvg_swcanvas_set_target`, canvases created with
+  `TVG_ENGINE_OPTION_NONE` or `TVG_ENGINE_OPTION_ALIASED`, and the GPU
+  canvases behave as before. To keep the old `draw(false)` behaviour,
+  create the canvas with `TVG_ENGINE_OPTION_NONE`.
+- **`tvg_picture_set_asset_resolver`** takes `bool fallback`: `true`
+  asks the callback only after ThorVG's own resolution fails (how 1.1.2
+  behaved), `false` asks it first.
+- **NEON on aarch64.** `config.h` defines `THORVG_NEON_SUPPORT` when
+  targeting aarch64 (not bare metal), so the CPU engine uses ThorVG's
+  NEON paths there; they need no compiler flags. ThorVG 1.1.3 renamed
+  its SIMD macros (`THORVG_NEON_VECTOR_SUPPORT` → `THORVG_NEON_SUPPORT`)
+  and moved the SIMD code into `tvgSwRasterSimd.cpp`, so this is the
+  first release in which the define takes effect. Other arches and
+  bare-metal targets are still built without SIMD.
+
+### Added
+
+- **`THORVG_SRC`** — when set, the vendored build compiles (and bindgen
+  reads) that ThorVG checkout instead of the bundled submodule, for
+  crates that carry their own ThorVG patches.
+- **`tvg_conic_gradient_new`** / **`tvg_conic_gradient_set`** /
+  **`tvg_conic_gradient_get`** and **`Tvg_Type::TVG_TYPE_CONIC_GRAD`** —
+  a gradient that sweeps one full turn around a center point.
+- **`tvg_scene_add_effect_motion_blur`** — centered linear motion blur
+  as a scene effect.
+- **`tvg_canvas_get_dirty_regions_cnt`** /
+  **`tvg_canvas_get_dirty_regions`** and **`Tvg_Region`** — the regions
+  a draw repaints, for partial presentation.
+- **`Tvg_Colorspace::TVG_COLORSPACE_XBGR8888`** /
+  **`TVG_COLORSPACE_XRGB8888`** — 32-bit opaque formats for raw image
+  data and the WebGPU surface target.
+- **`tvg_picture_load_pixels`** — raw image data with a row stride and
+  a choice between lending the buffer and handing it over.
+- **`tvg_text_get_length`** — the number of glyphs in the laid-out text.
+
+All of these but `THORVG_SRC` and `tvg_picture_load_pixels` are marked
+experimental upstream.
+
+### Fixed
+
+- **ARM Linux cross builds.** bindgen was given `<arch>-none-elf` for
+  every cross target, which dropped the GNU / musl environment and its
+  float ABI; on `armv7-unknown-linux-gnueabihf` libclang then picked the
+  soft-float glibc headers and failed on `gnu/stubs-soft.h`. ARM Linux
+  GNU and musl targets now keep their full triple.
+- **clang++ targeting `*-windows-msvc`.** MSVC-style flags (`/EHsc`) were
+  chosen by target environment, so the GNU-style clang++ driver read
+  `/EHsc` as an input file. They are now chosen by compiler (`cl` and
+  `clang-cl` only).
+
+Inherited from the engine bump:
+
+- Security, all reachable from crafted Lottie files:
+  GHSA-7m5w-c3mj-r673 (NULL dereference, heap buffer overflow, crashes
+  and hangs in the Lottie loader and stroker; high),
+  GHSA-p53f-r8c4-vfpf (heap over-read while parsing Lottie slots;
+  medium), GHSA-p88x-f767-g2qp (invalid memory access in vector
+  arithmetic; low), GHSA-ggr5-pgqr-5hmh (heap use-after-free in the
+  Lottie modifier code; low), GHSA-72m2-xw35-rrv3 (heap buffer overflow
+  in interpolation; low) and GHSA-693j-3439-j9m5 (heap buffer overflow
+  in gradient fills; low).
+- CPU engine: a gradient memory access violation, scene effects
+  bypassing masks and blending, radial gradient precision, dashed-stroke
+  accuracy, and bounds of chained scene effects.
+- Pictures: a size set after the first draw was ignored, and bounds
+  ignored the origin.
+- Lottie: modifier chaining order, color expression conversions, Offset
+  Paths after degenerate cubics, and audio asset type validation.
+- SVG: circle / ellipse radius handling, invalid `stroke-dasharray`
+  values, and CSS rules from every `<style>` element.
+- Text: characters missing from the font are drawn as its missing-glyph
+  box instead of being dropped; Apple `kern` table version 1 and legacy
+  Unicode `cmap` formats are read.
+
+### Note
+
+The vendored build does not compile the GIF loader new in 1.1.4, joining
+JPG and WebP. Builds linked against a system ThorVG follow that
+library's configuration.
+
 ## [0.4.0+thorvg-1.1.2] - 2026-10-13
 
 Bumps the vendored engine to **ThorVG 1.1.2** (through 1.1.1) and
