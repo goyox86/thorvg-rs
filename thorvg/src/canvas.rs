@@ -3,6 +3,9 @@
 //!
 //! Wraps the [`ThorVG` C API](https://www.thorvg.org/c-native).
 
+use alloc::vec;
+use alloc::vec::Vec;
+
 use crate::color::ColorSpace;
 use crate::error::{Error, Result};
 use crate::paint::Paint;
@@ -94,6 +97,40 @@ impl EngineOption {
 /// The trait is sealed via `sealed::Sealed` — only the canvas types
 /// defined in this crate can implement it.  Adding a new canvas
 /// backend is the engine's responsibility, not the user's.
+/// An axis-aligned pixel rectangle on a canvas target, as reported by
+/// [`SwCanvas::dirty_regions`].
+///
+/// The minimum edges are inclusive and the maximum edges exclusive, so
+/// a region covering a whole `w × h` target is
+/// `Region { x_min: 0, y_min: 0, x_max: w, y_max: h }`.
+///
+/// *Experimental in `ThorVG` (since 1.1.3); the API may change.*
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Region {
+    /// Left edge (inclusive).
+    pub x_min: i32,
+    /// Top edge (inclusive).
+    pub y_min: i32,
+    /// Right edge (exclusive).
+    pub x_max: i32,
+    /// Bottom edge (exclusive).
+    pub y_max: i32,
+}
+
+impl Region {
+    /// Returns the width, `x_max - x_min`.
+    #[must_use]
+    pub const fn width(&self) -> i32 {
+        self.x_max - self.x_min
+    }
+
+    /// Returns the height, `y_max - y_min`.
+    #[must_use]
+    pub const fn height(&self) -> i32 {
+        self.y_max - self.y_min
+    }
+}
+
 pub trait Canvas: sealed::Sealed {
     /// Adds a paint object to the canvas for rendering, appending it
     /// after any previously added paints.
@@ -187,6 +224,19 @@ pub trait Canvas: sealed::Sealed {
     /// [`add`](Self::add), `remove`, [`update`](Self::update), or
     /// [`draw`](Self::draw).
     fn set_viewport(&mut self, x: i32, y: i32, w: i32, h: i32) -> Result<()>;
+
+    /// Returns the regions of the target that the current
+    /// [`draw`](Self::draw) is repainting.
+    ///
+    /// See [`SwCanvas::dirty_regions`] for details.
+    ///
+    /// *Experimental in `ThorVG` (since 1.1.3); the API may change.*
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InsufficientCondition`] unless called after
+    /// [`draw`](Self::draw) and before [`sync`](Self::sync).
+    fn dirty_regions(&self) -> Result<Vec<Region>>;
 
     /// Updates, draws (clearing the buffer), and syncs in one call.
     ///
@@ -363,6 +413,49 @@ macro_rules! impl_canvas {
                 Error::from_raw(unsafe { sys::tvg_canvas_sync(self.raw) })
             }
 
+            /// Returns the regions of the target that the current
+            /// [`draw`](Self::draw) is repainting.
+            ///
+            /// Call it after [`draw`](Self::draw) and before
+            /// [`sync`](Self::sync), for example to copy only the
+            /// changed parts of the target to the screen. Partial
+            /// redraw needs a canvas created with
+            /// [`EngineOption::Default`] or
+            /// [`EngineOption::SmartRender`]. On the first draw after
+            /// setting a target, or when the backend does not track
+            /// dirty regions, a single region covering the whole
+            /// target is returned. The list is empty when nothing
+            /// changed.
+            ///
+            /// *Experimental in `ThorVG` (since 1.1.3); the API may
+            /// change.*
+            ///
+            /// # Errors
+            ///
+            /// Returns [`Error::InsufficientCondition`] unless called
+            /// after [`draw`](Self::draw) and before
+            /// [`sync`](Self::sync).
+            pub fn dirty_regions(&self) -> Result<Vec<Region>> {
+                let cnt = unsafe { sys::tvg_canvas_get_dirty_regions_cnt(self.raw) };
+                // The count is 0 both outside the draw..sync window and
+                // when nothing is dirty. Always pass room for at least
+                // one region so the call below tells the two apart: it
+                // fails only in the first case.
+                let mut raw = vec![
+                    sys::Tvg_Region { xMin: 0, yMin: 0, xMax: 0, yMax: 0 };
+                    (cnt as usize).max(1)
+                ];
+                #[allow(clippy::cast_possible_truncation)]
+                Error::from_raw(unsafe {
+                    sys::tvg_canvas_get_dirty_regions(self.raw, raw.as_mut_ptr(), raw.len() as u32)
+                })?;
+                raw.truncate(cnt as usize);
+                Ok(raw
+                    .into_iter()
+                    .map(|r| Region { x_min: r.xMin, y_min: r.yMin, x_max: r.xMax, y_max: r.yMax })
+                    .collect())
+            }
+
             /// Sets the drawing viewport (clipping region).
             ///
             /// Must be called **before** adding paints or drawing — changing
@@ -430,6 +523,9 @@ macro_rules! impl_canvas {
             }
             fn set_viewport(&mut self, x: i32, y: i32, w: i32, h: i32) -> Result<()> {
                 $ty::set_viewport(self, x, y, w, h)
+            }
+            fn dirty_regions(&self) -> Result<Vec<Region>> {
+                $ty::dirty_regions(self)
             }
             fn render(&mut self) -> Result<()> {
                 $ty::render(self)
@@ -826,8 +922,10 @@ pub struct WgContextTarget {
     pub width: u32,
     /// Target height in pixels.
     pub height: u32,
-    /// Pixel format.  thorvg currently accepts [`ColorSpace::ABGR8888`]
-    /// and [`ColorSpace::ABGR8888S`].
+    /// Pixel format.  thorvg currently accepts [`ColorSpace::ABGR8888`],
+    /// [`ColorSpace::ABGR8888S`], and [`ColorSpace::XBGR8888`] (opaque
+    /// composition that ignores output alpha; needs
+    /// [`WgTargetType::Surface`]).
     pub colorspace: ColorSpace,
     /// Whether [`target`](Self::target) is a surface or texture.
     pub target_type: WgTargetType,
@@ -879,8 +977,10 @@ pub struct WgTarget {
     pub width: u32,
     /// Target height in pixels.
     pub height: u32,
-    /// Pixel format.  thorvg currently accepts [`ColorSpace::ABGR8888`]
-    /// and [`ColorSpace::ABGR8888S`].
+    /// Pixel format.  thorvg currently accepts [`ColorSpace::ABGR8888`],
+    /// [`ColorSpace::ABGR8888S`], and [`ColorSpace::XBGR8888`] (opaque
+    /// composition that ignores output alpha; needs
+    /// [`WgTargetType::Surface`]).
     pub colorspace: ColorSpace,
     /// Whether [`target`](Self::target) is a surface or texture.
     pub target_type: WgTargetType,

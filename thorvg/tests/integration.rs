@@ -617,6 +617,9 @@ fn test_gradient_type_roundtrip() {
 
     let radial = engine.radial_gradient().unwrap();
     assert_eq!(radial.gradient_type().unwrap(), PaintType::RadialGradient);
+
+    let conic = engine.conic_gradient().unwrap();
+    assert_eq!(conic.gradient_type().unwrap(), PaintType::ConicGradient);
 }
 
 // ── Gradient Properties ────────────────────────────────────────────
@@ -646,6 +649,129 @@ fn test_radial_gradient_roundtrip() {
     assert!((fx - 10.0).abs() < f32::EPSILON);
     assert!((fy - 20.0).abs() < f32::EPSILON);
     assert!((fr - 5.0).abs() < f32::EPSILON);
+}
+
+#[test]
+fn test_conic_gradient_roundtrip() {
+    let engine = Thorvg::init(0).unwrap();
+    let mut grad = engine.conic_gradient().unwrap();
+    // Fresh gradient: center at the origin, starting at 3 o'clock.
+    assert_eq!(grad.conic().unwrap(), (0.0, 0.0, 0.0));
+    grad.set_conic(100.0, 120.0, 45.0).unwrap();
+    let (cx, cy, angle) = grad.conic().unwrap();
+    assert!((cx - 100.0).abs() < f32::EPSILON);
+    assert!((cy - 120.0).abs() < f32::EPSILON);
+    assert!((angle - 45.0).abs() < f32::EPSILON);
+}
+
+#[test]
+fn test_conic_gradient_duplicate() {
+    let engine = Thorvg::init(0).unwrap();
+    let mut grad = engine.conic_gradient().unwrap();
+    grad.set_conic(10.0, 20.0, 90.0).unwrap();
+    grad.set_color_stops(&[
+        ColorStop::new(0.0, Rgba::new(255, 0, 0, 255)),
+        ColorStop::new(1.0, Rgba::new(0, 0, 255, 255)),
+    ])
+    .unwrap();
+
+    let dup = grad.duplicate().unwrap();
+    assert_eq!(dup.gradient_type().unwrap(), PaintType::ConicGradient);
+    assert_eq!(dup.conic().unwrap(), (10.0, 20.0, 90.0));
+    assert_eq!(dup.color_stops().unwrap(), grad.color_stops().unwrap());
+}
+
+#[test]
+fn test_shape_conic_gradient_borrowed_view() {
+    let engine = Thorvg::init(0).unwrap();
+    let mut shape = engine.shape().unwrap();
+    assert!(shape.gradient().unwrap().is_none());
+
+    let stops = [
+        ColorStop::new(0.0, Rgba::new(255, 0, 0, 255)),
+        ColorStop::new(1.0, Rgba::new(0, 0, 255, 255)),
+    ];
+    let mut fill = engine.conic_gradient().unwrap();
+    fill.set_conic(50.0, 60.0, 30.0).unwrap();
+    fill.set_color_stops(&stops).unwrap();
+    shape.set_conic_gradient(fill).unwrap();
+
+    let mut stroke = engine.conic_gradient().unwrap();
+    stroke.set_conic(5.0, 6.0, 270.0).unwrap();
+    shape.set_stroke_conic_gradient(stroke).unwrap();
+
+    match shape.gradient().unwrap() {
+        Some(BorrowedGradient::Conic(g)) => {
+            assert_eq!(g.conic().unwrap(), (50.0, 60.0, 30.0));
+            assert_eq!(g.color_stops().unwrap(), stops);
+        }
+        other => panic!("expected a conic fill gradient, got {other:?}"),
+    }
+    match shape.stroke_gradient().unwrap() {
+        Some(BorrowedGradient::Conic(g)) => {
+            assert_eq!(g.conic().unwrap(), (5.0, 6.0, 270.0));
+        }
+        other => panic!("expected a conic stroke gradient, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_conic_gradient_renders_clockwise_from_angle() {
+    // Red at offset 0 fading to blue at offset 1 over one clockwise
+    // turn. A point a quarter turn past the start is mostly red; a
+    // point three quarters past it is mostly blue. Sampling away from
+    // the seam (where 1.0 meets 0.0) keeps the check robust to
+    // anti-aliasing.
+    fn render(angle: f32) -> Vec<u32> {
+        let engine = Thorvg::init(0).unwrap();
+        let mut canvas = engine.sw_canvas(EngineOption::Default).unwrap();
+        let mut buffer = vec![0u32; 64 * 64];
+        unsafe { canvas.set_target(&mut buffer, 64, 64, 64, ColorSpace::ABGR8888) }.unwrap();
+
+        let mut grad = engine.conic_gradient().unwrap();
+        grad.set_conic(32.0, 32.0, angle).unwrap();
+        grad.set_color_stops(&[
+            ColorStop::new(0.0, Rgba::new(255, 0, 0, 255)),
+            ColorStop::new(1.0, Rgba::new(0, 0, 255, 255)),
+        ])
+        .unwrap();
+        let mut shape = engine.shape().unwrap();
+        shape.append_rect(Rect::new(0.0, 0.0, 64.0, 64.0)).unwrap();
+        shape.set_conic_gradient(grad).unwrap();
+        canvas.add(shape).unwrap();
+        canvas.draw(true).unwrap();
+        canvas.sync().unwrap();
+        drop(canvas);
+        buffer
+    }
+    // ABGR8888: red in the low byte, blue in bits 16..24.
+    let rb = |buf: &[u32], x: usize, y: usize| {
+        let px = buf[y * 64 + x];
+        (px & 0xff, (px >> 16) & 0xff)
+    };
+
+    // Start at 3 o'clock: clockwise (y down) reaches 6 o'clock first.
+    let buf = render(0.0);
+    let (r, b) = rb(&buf, 32, 56); // 6 o'clock, offset 0.25
+    assert!(r > b, "6 o'clock should be mostly red: r={r} b={b}");
+    let (r, b) = rb(&buf, 32, 8); // 12 o'clock, offset 0.75
+    assert!(b > r, "12 o'clock should be mostly blue: r={r} b={b}");
+
+    // Start at 6 o'clock: 9 o'clock is a quarter turn in.
+    let buf = render(90.0);
+    let (r, b) = rb(&buf, 8, 32); // 9 o'clock, offset 0.25
+    assert!(r > b, "9 o'clock should be mostly red: r={r} b={b}");
+    let (r, b) = rb(&buf, 56, 32); // 3 o'clock, offset 0.75
+    assert!(b > r, "3 o'clock should be mostly blue: r={r} b={b}");
+}
+
+#[test]
+fn test_text_conic_gradient() {
+    let engine = Thorvg::init(0).unwrap();
+    let mut text = engine.text().unwrap();
+    let mut grad = engine.conic_gradient().unwrap();
+    grad.set_conic(0.0, 0.0, 0.0).unwrap();
+    text.set_conic_gradient(grad).unwrap();
 }
 
 #[test]
@@ -833,6 +959,26 @@ fn test_glyph_metrics_iter_walks_every_glyph_with_byte_ranges() {
     // The single-glyph API agrees with the first iterator item.
     let first = text.glyph_metrics("A").unwrap();
     assert_eq!(first.advance, items[0].0.advance);
+}
+
+#[test]
+fn test_text_glyph_count() {
+    static FONT: &[u8] =
+        include_bytes!("../../thorvg-sys/thorvg/test/resources/PublicSans-Regular.ttf");
+    let engine = Thorvg::init(0).unwrap();
+    engine
+        .load_font_data_static("PublicSans", FONT, None)
+        .unwrap();
+
+    let mut text = engine.text().unwrap();
+    text.set_text("Aé 1\nb").unwrap();
+    assert_eq!(text.glyph_count(), 0, "no font, no layout");
+
+    text.set_font("PublicSans").unwrap();
+    text.set_size(24.0).unwrap();
+    // Five displayed scalars (`A`, `é`, space, `1`, `b`); the line
+    // break is not a glyph.
+    assert_eq!(text.glyph_count(), 5);
 }
 
 #[test]
@@ -1411,6 +1557,125 @@ fn test_full_pipeline_scene_with_effects() {
     canvas.sync().unwrap();
 
     assert!(buffer.iter().any(|&px| px != 0));
+}
+
+#[test]
+fn test_motion_blur_params_builder() {
+    assert_eq!(MotionBlur::default(), MotionBlur::new());
+    let mb = MotionBlur::new().distance(12.0).angle(45.0).quality(80);
+    assert_eq!(
+        mb,
+        MotionBlur {
+            distance: 12.0,
+            angle: 45.0,
+            quality: 80,
+        }
+    );
+}
+
+#[test]
+fn test_scene_motion_blur_spreads_along_angle() {
+    // A full-height red bar at x = 24..40. A horizontal motion blur
+    // of length 16 smears it 8 px to each side, so x = 20 picks up
+    // color; a vertical blur leaves that column empty.
+    fn render(blur: Option<MotionBlur>) -> Vec<u32> {
+        let engine = Thorvg::init(0).unwrap();
+        let mut canvas = engine.sw_canvas(EngineOption::Default).unwrap();
+        let mut buffer = vec![0u32; 64 * 32];
+        unsafe { canvas.set_target(&mut buffer, 64, 64, 32, ColorSpace::ABGR8888) }.unwrap();
+        let mut scene = engine.scene().unwrap();
+        let mut bar = engine.shape().unwrap();
+        bar.append_rect(Rect::new(24.0, 0.0, 16.0, 32.0)).unwrap();
+        bar.set_fill_color(Rgba::new(255, 0, 0, 255)).unwrap();
+        scene.add(bar).unwrap();
+        if let Some(blur) = blur {
+            scene.add_motion_blur_effect(blur).unwrap();
+        }
+        canvas.add(scene).unwrap();
+        canvas.draw(true).unwrap();
+        canvas.sync().unwrap();
+        drop(canvas);
+        buffer
+    }
+    let at = |buf: &[u32]| buf[16 * 64 + 20];
+
+    assert_eq!(at(&render(None)), 0);
+    let horizontal = MotionBlur::new().distance(16.0).angle(0.0).quality(100);
+    assert_ne!(at(&render(Some(horizontal))), 0);
+    let vertical = MotionBlur::new().distance(16.0).angle(90.0).quality(100);
+    assert_eq!(at(&render(Some(vertical))), 0);
+}
+
+// ── Dirty regions ──────────────────────────────────────────────────
+
+#[test]
+fn test_canvas_dirty_regions_lifecycle() {
+    let engine = Thorvg::init(0).unwrap();
+    for option in [EngineOption::SmartRender, EngineOption::None] {
+        let mut canvas = engine.sw_canvas(option).unwrap();
+        // No target, no draw: outside the draw..sync window.
+        assert_eq!(canvas.dirty_regions(), Err(Error::InsufficientCondition));
+
+        let mut buffer = vec![0u32; 80 * 60];
+        unsafe { canvas.set_target(&mut buffer, 80, 80, 60, ColorSpace::ABGR8888) }.unwrap();
+        let mut shape = engine.shape().unwrap();
+        shape.append_rect(Rect::new(5.0, 7.0, 10.0, 12.0)).unwrap();
+        shape.set_fill_color(Rgba::new(255, 0, 0, 255)).unwrap();
+        canvas.add(shape).unwrap();
+
+        canvas.update().unwrap();
+        assert_eq!(canvas.dirty_regions(), Err(Error::InsufficientCondition));
+        canvas.draw(true).unwrap();
+        // The first draw after setting a target repaints everything.
+        let full = Region { x_min: 0, y_min: 0, x_max: 80, y_max: 60 };
+        assert_eq!(canvas.dirty_regions().unwrap(), [full]);
+        assert_eq!((full.width(), full.height()), (80, 60));
+        // Reachable through the trait as well.
+        assert_eq!(Canvas::dirty_regions(&canvas).unwrap(), [full]);
+        canvas.sync().unwrap();
+        assert_eq!(canvas.dirty_regions(), Err(Error::InsufficientCondition));
+    }
+}
+
+// ── Opaque color spaces ────────────────────────────────────────────
+
+#[test]
+fn test_load_raw_opaque_colorspaces() {
+    // An X…8888 image overwrites the pixels it fully covers instead of
+    // blending onto them, and its top byte is not treated as alpha.
+    // Draw over an opaque green background without clearing it.
+    fn render(pixel: u32, cs: ColorSpace) -> u32 {
+        const OPAQUE_GREEN_ABGR: u32 = 0xff00_ff00;
+        let engine = Thorvg::init(0).unwrap();
+        let mut canvas = engine.sw_canvas(EngineOption::Default).unwrap();
+        let mut buffer = vec![OPAQUE_GREEN_ABGR; 4 * 4];
+        unsafe { canvas.set_target(&mut buffer, 4, 4, 4, ColorSpace::ABGR8888) }.unwrap();
+        let mut picture = engine.picture().unwrap();
+        picture.load_raw(&[pixel; 4 * 4], 4, 4, cs).unwrap();
+        canvas.add(picture).unwrap();
+        canvas.draw(false).unwrap();
+        canvas.sync().unwrap();
+        drop(canvas);
+        buffer[5]
+    }
+
+    // Red with a zero top byte: copied as-is (XRGB is reordered to the
+    // target's ABGR layout first).
+    assert_eq!(render(0x0000_00ff, ColorSpace::XBGR8888), 0x0000_00ff);
+    assert_eq!(render(0x00ff_0000, ColorSpace::XRGB8888), 0x0000_00ff);
+    // The same bytes as ABGR8888 blend onto the green instead.
+    assert_ne!(render(0x0000_00ff, ColorSpace::ABGR8888), 0x0000_00ff);
+}
+
+#[test]
+fn test_sw_canvas_rejects_opaque_colorspace_target() {
+    let engine = Thorvg::init(0).unwrap();
+    let mut canvas = engine.sw_canvas(EngineOption::Default).unwrap();
+    let mut buffer = vec![0u32; 4 * 4];
+    for cs in [ColorSpace::XBGR8888, ColorSpace::XRGB8888] {
+        let r = unsafe { canvas.set_target(&mut buffer, 4, 4, 4, cs) };
+        assert_eq!(r, Err(Error::NotSupported));
+    }
 }
 
 // ── Paint user data ────────────────────────────────────────────────

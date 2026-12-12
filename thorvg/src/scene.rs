@@ -252,6 +252,77 @@ impl Default for DropShadow {
     }
 }
 
+/// Parameters for [`Scene::add_motion_blur_effect`].
+///
+/// Mirrors the layout of
+/// `tvg_scene_add_effect_motion_blur(scene, distance, angle, quality)`.
+/// The same three construction styles as [`DropShadow`] are supported
+/// (struct literal, `..Default::default()`, builder).
+///
+/// *Experimental in `ThorVG` (since 1.1.3); the API may change.*
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MotionBlur {
+    /// Total blur length in scene-local units, centered on the
+    /// content. Negative values are treated as `0.0`, which disables
+    /// the blur.
+    pub distance: f64,
+    /// Blur direction in degrees, clockwise from the positive x-axis.
+    /// The blur is symmetric, so `a` and `a + 180.0` are equivalent.
+    /// The scene's transform applies to the blur direction.
+    pub angle: f64,
+    /// Blur quality level, in `0..=100`; higher values take more
+    /// samples along the blur. Values above `100` are treated as
+    /// `100`.
+    pub quality: u8,
+}
+
+impl MotionBlur {
+    /// Returns a horizontal motion blur with sensible defaults that
+    /// render.
+    ///
+    /// | Field      | Value  |
+    /// |------------|--------|
+    /// | `distance` | `8.0`  |
+    /// | `angle`    | `0.0`  |
+    /// | `quality`  | `50`   |
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            distance: 8.0,
+            angle: 0.0,
+            quality: 50,
+        }
+    }
+
+    /// Sets the total blur length in scene-local units.
+    #[must_use]
+    pub const fn distance(mut self, distance: f64) -> Self {
+        self.distance = distance;
+        self
+    }
+
+    /// Sets the blur direction in degrees, clockwise from the
+    /// positive x-axis.
+    #[must_use]
+    pub const fn angle(mut self, angle: f64) -> Self {
+        self.angle = angle;
+        self
+    }
+
+    /// Sets the blur quality level, in `0..=100`.
+    #[must_use]
+    pub const fn quality(mut self, quality: u8) -> Self {
+        self.quality = quality;
+        self
+    }
+}
+
+impl Default for MotionBlur {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Parameters for [`Scene::add_tritone_effect`].
 ///
 /// Mirrors the layout of
@@ -630,6 +701,31 @@ impl Scene<'_> {
                 i32::from(highlight.b),
                 i32::from(blend),
             )
+        })
+    }
+
+    /// Adds a linear motion blur effect to the scene's effect pipeline.
+    ///
+    /// See [`MotionBlur`] for the parameter layout. The blur is
+    /// centered: it spreads the content `distance / 2` units both ways
+    /// along `angle`. The effect is applied after the scene is
+    /// rendered.
+    ///
+    /// *Experimental in `ThorVG` (since 1.1.3); the API may change.*
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] if the engine rejects the request. Out-of-
+    /// range parameters are clamped by the engine rather than
+    /// rejected.
+    pub fn add_motion_blur_effect(&mut self, params: MotionBlur) -> Result<()> {
+        let MotionBlur {
+            distance,
+            angle,
+            quality,
+        } = params;
+        Error::from_raw(unsafe {
+            sys::tvg_scene_add_effect_motion_blur(self.raw, distance, angle, i32::from(quality))
         })
     }
 }

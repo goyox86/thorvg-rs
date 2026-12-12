@@ -8,7 +8,7 @@ use core::ops::Range;
 
 use crate::color::Rgb;
 use crate::error::{Error, Result};
-use crate::gradient::{LinearGradient, RadialGradient};
+use crate::gradient::{ConicGradient, LinearGradient, RadialGradient};
 use crate::paint::{Paint, Point};
 use thorvg_sys as sys;
 
@@ -264,6 +264,19 @@ impl Text<'_> {
         unsafe { sys::tvg_text_line_count(self.raw) }
     }
 
+    /// Returns the number of glyphs in the laid-out text.
+    ///
+    /// Every displayed Unicode scalar counts, spaces and glyphs missing
+    /// from the font included. Line breaks and characters cut by an
+    /// ellipsis are left out; the ellipsis dots themselves are counted.
+    /// Returns `0` when the text cannot be laid out, e.g. before a font
+    /// is set.
+    ///
+    /// *Experimental in `ThorVG` (since 1.1.4); the API may change.*
+    pub fn glyph_count(&self) -> u32 {
+        unsafe { sys::tvg_text_get_length(self.raw) }
+    }
+
     /// Sets the letter and line spacing scale factors.
     ///
     /// Both are relative to the font's default metrics: `letter` scales
@@ -320,6 +333,21 @@ impl Text<'_> {
         Error::from_raw(unsafe { sys::tvg_text_set_gradient(self.raw, grad.into_raw()) })
     }
 
+    /// Sets a conic gradient fill for the text.
+    ///
+    /// Replaces any solid color set with [`set_color`](Self::set_color)
+    /// — whichever was set last applies.
+    ///
+    /// *Experimental in `ThorVG` (since 1.1.3); the API may change.*
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::MemoryCorruption`] if the gradient object is
+    /// invalid.
+    pub fn set_conic_gradient(&mut self, grad: ConicGradient<'_>) -> Result<()> {
+        Error::from_raw(unsafe { sys::tvg_text_set_gradient(self.raw, grad.into_raw()) })
+    }
+
     /// Returns the vertical font metrics of the text object.
     ///
     /// *Experimental in `ThorVG`; the API may change.*
@@ -354,9 +382,11 @@ impl Text<'_> {
     /// # Errors
     ///
     /// Returns [`Error::InvalidArguments`] if `ch` contains an interior
-    /// NUL byte or the engine reports the character as invalid or
-    /// unsupported, or [`Error::InsufficientCondition`] if no font or
-    /// size has been set yet.
+    /// NUL byte or the engine reports the character or its glyph data
+    /// as invalid (a character the font lacks is measured as the
+    /// font's missing-glyph box, not rejected), or
+    /// [`Error::InsufficientCondition`] if no font or size has been set
+    /// yet.
     pub fn glyph_metrics(&self, ch: &str) -> Result<GlyphMetrics> {
         let c_ch = CString::new(ch)?;
         let mut m = zeroed_glyph_metrics();

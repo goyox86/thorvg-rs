@@ -1,4 +1,4 @@
-//! Linear and radial gradient fills.
+//! Linear, radial and conic gradient fills.
 //!
 //! Wraps the [`ThorVG` C API](https://www.thorvg.org/c-native).
 
@@ -358,6 +358,131 @@ impl Drop for RadialGradient<'_> {
     }
 }
 
+// ── ConicGradient ──────────────────────────────────────────────────
+
+/// A conic (sweep) gradient fill.
+///
+/// The colors sweep one full turn clockwise around a center point.
+///
+/// The lifetime `'eng` ties this gradient to a [`Thorvg`](crate::Thorvg) engine
+/// instance. Create gradients via [`Thorvg::conic_gradient()`](crate::Thorvg::conic_gradient).
+///
+/// *Experimental in `ThorVG` (since 1.1.3); the API may change.*
+pub struct ConicGradient<'eng> {
+    raw: sys::Tvg_Gradient,
+    _engine: core::marker::PhantomData<&'eng ()>,
+}
+
+impl ConicGradient<'_> {
+    /// Creates a new conic gradient.
+    pub(crate) fn new() -> Result<Self> {
+        let raw = unsafe { sys::tvg_conic_gradient_new() };
+        if raw.is_null() {
+            return Err(Error::FailedAllocation);
+        }
+        Ok(Self {
+            raw,
+            _engine: core::marker::PhantomData,
+        })
+    }
+
+    /// Sets the conic gradient geometry.
+    ///
+    /// The gradient sweeps one full turn clockwise around the center
+    /// `(cx, cy)`, starting at `angle`. The angle is in degrees,
+    /// measured clockwise from the 3 o'clock direction (the positive
+    /// x-axis). Color stop offsets `0.0` to `1.0` map onto that one
+    /// turn. Defaults to a center of `(0, 0)` and an angle of `0`.
+    pub fn set_conic(&mut self, cx: f32, cy: f32, angle: f32) -> Result<()> {
+        Error::from_raw(unsafe { sys::tvg_conic_gradient_set(self.raw, cx, cy, angle) })
+    }
+
+    /// Returns the conic gradient geometry as `(cx, cy, angle)`.
+    ///
+    /// See [`set_conic`](Self::set_conic) for the meaning of each
+    /// component.
+    pub fn conic(&self) -> Result<(f32, f32, f32)> {
+        conic_raw(self.raw)
+    }
+
+    /// Sets the color stops.
+    ///
+    /// Replaces any existing stops. See [`ColorStop`] for the offset
+    /// and color conventions.
+    pub fn set_color_stops(&mut self, stops: &[ColorStop]) -> Result<()> {
+        set_color_stops_raw(self.raw, stops)
+    }
+
+    /// Returns the color stops.
+    pub fn color_stops(&self) -> Result<Vec<ColorStop>> {
+        get_color_stops_raw(self.raw)
+    }
+
+    /// Sets the fill spread method.
+    ///
+    /// The value is stored and reported back by
+    /// [`spread`](Self::spread), but it has no effect on rendering: a
+    /// conic gradient always covers exactly one full turn, so there is
+    /// no area outside it to spread into.
+    pub fn set_spread(&mut self, spread: FillSpread) -> Result<()> {
+        Error::from_raw(unsafe { sys::tvg_gradient_set_spread(self.raw, spread.to_raw()) })
+    }
+
+    /// Returns the fill spread method.
+    pub fn spread(&self) -> Result<FillSpread> {
+        get_spread_raw(self.raw)
+    }
+
+    /// Sets the affine transformation matrix applied to the gradient.
+    pub fn set_transform(&mut self, m: &Matrix) -> Result<()> {
+        set_transform_raw(self.raw, m)
+    }
+
+    /// Returns the affine transformation matrix.
+    ///
+    /// The identity matrix is returned when none has been set.
+    pub fn transform(&self) -> Result<Matrix> {
+        get_transform_raw(self.raw)
+    }
+
+    /// Returns the gradient's type tag.
+    ///
+    /// Always [`PaintType::ConicGradient`](crate::PaintType::ConicGradient)
+    /// for this type.
+    pub fn gradient_type(&self) -> Result<PaintType> {
+        get_type_raw(self.raw)
+    }
+
+    /// Returns a deep copy of this gradient, or `None` if the engine
+    /// could not allocate the copy.
+    pub fn duplicate(&self) -> Option<Self> {
+        let raw = unsafe { sys::tvg_gradient_duplicate(self.raw) };
+        if raw.is_null() {
+            None
+        } else {
+            Some(Self {
+                raw,
+                _engine: core::marker::PhantomData,
+            })
+        }
+    }
+
+    /// Consumes self and returns the raw pointer (ownership transferred).
+    pub(crate) fn into_raw(self) -> sys::Tvg_Gradient {
+        let raw = self.raw;
+        mem::forget(self);
+        raw
+    }
+}
+
+impl Drop for ConicGradient<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            sys::tvg_gradient_del(self.raw);
+        }
+    }
+}
+
 // ── Borrowed views ────────────────────────────────────────────
 //
 // Returned from [`Shape::gradient`] / [`Shape::stroke_gradient`].
@@ -493,24 +618,83 @@ impl core::fmt::Debug for BorrowedRadialGradient<'_> {
     }
 }
 
+/// Read-only view of a conic gradient owned by a [`Shape`](crate::Shape).
+///
+/// Acquired through [`Shape::gradient`](crate::Shape::gradient) /
+/// [`Shape::stroke_gradient`](crate::Shape::stroke_gradient) after
+/// matching on the [`BorrowedGradient::Conic`] variant.
+///
+/// *Experimental in `ThorVG` (since 1.1.3); the API may change.*
+pub struct BorrowedConicGradient<'a> {
+    raw: sys::Tvg_Gradient,
+    _life: core::marker::PhantomData<&'a ()>,
+}
+
+impl BorrowedConicGradient<'_> {
+    /// # Safety
+    /// `raw` must be a valid conic gradient handle whose owner
+    /// outlives `'a`.
+    pub(crate) unsafe fn from_raw(raw: sys::Tvg_Gradient) -> Self {
+        Self {
+            raw,
+            _life: core::marker::PhantomData,
+        }
+    }
+
+    /// Returns the conic gradient geometry `(cx, cy, angle)`.
+    ///
+    /// See [`ConicGradient::set_conic`] for the meaning of each
+    /// component.
+    pub fn conic(&self) -> Result<(f32, f32, f32)> {
+        conic_raw(self.raw)
+    }
+
+    /// Returns the color stops.
+    pub fn color_stops(&self) -> Result<Vec<ColorStop>> {
+        get_color_stops_raw(self.raw)
+    }
+
+    /// Returns the fill spread method.
+    ///
+    /// Stored but not used when rendering; see
+    /// [`ConicGradient::set_spread`].
+    pub fn spread(&self) -> Result<FillSpread> {
+        get_spread_raw(self.raw)
+    }
+
+    /// Returns the affine transformation matrix.
+    pub fn transform(&self) -> Result<Matrix> {
+        get_transform_raw(self.raw)
+    }
+}
+
+impl core::fmt::Debug for BorrowedConicGradient<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("BorrowedConicGradient")
+            .finish_non_exhaustive()
+    }
+}
+
 /// Discriminated read-only view of a gradient owned by a
 /// [`Shape`](crate::Shape).
 ///
 /// The variant is determined at borrow time via
 /// `tvg_gradient_get_type`; subsequent reads through the matching
-/// `BorrowedLinearGradient` / `BorrowedRadialGradient` are then
-/// type-checked at compile time (no "linear method called on a
-/// radial gradient" runtime errors).
+/// `BorrowedLinearGradient` / `BorrowedRadialGradient` /
+/// `BorrowedConicGradient` are then type-checked at compile time (no
+/// "linear method called on a radial gradient" runtime errors).
 ///
-/// Exhaustive: the C "gradient kind" set has only two members
-/// (`TVG_TYPE_LINEAR_GRAD`, `TVG_TYPE_RADIAL_GRAD`) and is closed
-/// in the same sense as [`BlurDirection`](crate::BlurDirection).
+/// `#[non_exhaustive]`: `ThorVG` added the conic kind in 1.1.3, and a
+/// later release may add more.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum BorrowedGradient<'a> {
     /// Linear gradient view.
     Linear(BorrowedLinearGradient<'a>),
     /// Radial gradient view.
     Radial(BorrowedRadialGradient<'a>),
+    /// Conic gradient view.
+    Conic(BorrowedConicGradient<'a>),
 }
 
 impl BorrowedGradient<'_> {
@@ -528,8 +712,11 @@ impl BorrowedGradient<'_> {
             PaintType::RadialGradient => {
                 Self::Radial(unsafe { BorrowedRadialGradient::from_raw(raw) })
             }
-            // `tvg_gradient_get_type` only ever reports linear or
-            // radial on a valid gradient handle; any other answer
+            PaintType::ConicGradient => {
+                Self::Conic(unsafe { BorrowedConicGradient::from_raw(raw) })
+            }
+            // `tvg_gradient_get_type` only ever reports a gradient
+            // kind on a valid gradient handle; any other answer
             // means the C engine returned junk and we cannot trust
             // further reads.
             _ => return Err(Error::Unknown),
@@ -541,6 +728,7 @@ impl BorrowedGradient<'_> {
         match self {
             Self::Linear(g) => g.color_stops(),
             Self::Radial(g) => g.color_stops(),
+            Self::Conic(g) => g.color_stops(),
         }
     }
 
@@ -549,6 +737,7 @@ impl BorrowedGradient<'_> {
         match self {
             Self::Linear(g) => g.spread(),
             Self::Radial(g) => g.spread(),
+            Self::Conic(g) => g.spread(),
         }
     }
 
@@ -557,6 +746,7 @@ impl BorrowedGradient<'_> {
         match self {
             Self::Linear(g) => g.transform(),
             Self::Radial(g) => g.transform(),
+            Self::Conic(g) => g.transform(),
         }
     }
 }
@@ -616,6 +806,14 @@ fn set_transform_raw(raw: sys::Tvg_Gradient, m: &Matrix) -> Result<()> {
         e33: m.e33,
     };
     Error::from_raw(unsafe { sys::tvg_gradient_set_transform(raw, &raw const rm) })
+}
+
+fn conic_raw(raw: sys::Tvg_Gradient) -> Result<(f32, f32, f32)> {
+    let (mut cx, mut cy, mut angle) = (0.0f32, 0.0f32, 0.0f32);
+    Error::from_raw(unsafe {
+        sys::tvg_conic_gradient_get(raw, &raw mut cx, &raw mut cy, &raw mut angle)
+    })?;
+    Ok((cx, cy, angle))
 }
 
 fn get_type_raw(raw: sys::Tvg_Gradient) -> Result<PaintType> {

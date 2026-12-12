@@ -4,7 +4,7 @@
 
 use crate::color::Rgba;
 use crate::error::{Error, Result};
-use crate::gradient::{BorrowedGradient, LinearGradient, RadialGradient};
+use crate::gradient::{BorrowedGradient, ConicGradient, LinearGradient, RadialGradient};
 use crate::paint::{Paint, Point};
 use crate::path::{Path, PathCommand};
 use thorvg_sys as sys;
@@ -525,7 +525,8 @@ impl Shape<'_> {
     /// solid fill or a gradient fill — whichever was set last wins, so
     /// this overrides any gradient set via
     /// [`set_linear_gradient`](Self::set_linear_gradient) /
-    /// [`set_radial_gradient`](Self::set_radial_gradient).
+    /// [`set_radial_gradient`](Self::set_radial_gradient) /
+    /// [`set_conic_gradient`](Self::set_conic_gradient).
     pub fn set_fill_color(&mut self, color: Rgba) -> Result<()> {
         let Rgba { r, g, b, a } = color;
         Error::from_raw(unsafe { sys::tvg_shape_set_fill_color(self.raw, r, g, b, a) })
@@ -576,11 +577,22 @@ impl Shape<'_> {
         Error::from_raw(unsafe { sys::tvg_shape_set_gradient(self.raw, grad.into_raw()) })
     }
 
+    /// Sets a conic gradient fill, taking ownership of `grad`.
+    ///
+    /// Overrides any solid color set via
+    /// [`set_fill_color`](Self::set_fill_color), as with
+    /// [`set_linear_gradient`](Self::set_linear_gradient).
+    ///
+    /// *Experimental in `ThorVG` (since 1.1.3); the API may change.*
+    pub fn set_conic_gradient(&mut self, grad: ConicGradient<'_>) -> Result<()> {
+        Error::from_raw(unsafe { sys::tvg_shape_set_gradient(self.raw, grad.into_raw()) })
+    }
+
     /// Returns a read-only view of the shape's fill gradient.
     ///
     /// * `Ok(None)`  — no gradient is set.
     /// * `Ok(Some(view))`  — fill gradient present; the view
-    ///   discriminates linear vs radial at borrow time so subsequent
+    ///   discriminates the gradient kind at borrow time so subsequent
     ///   reads are type-checked.
     /// * `Err(_)`  — the C side rejected the read or returned an
     ///   unrecognised gradient kind.
@@ -626,7 +638,8 @@ impl Shape<'_> {
     /// while the stroke width is `0.0` (the default), regardless of
     /// color. As with the fill, the stroke carries either a solid
     /// color or a gradient ([`set_stroke_linear_gradient`](Self::set_stroke_linear_gradient) /
-    /// [`set_stroke_radial_gradient`](Self::set_stroke_radial_gradient)) —
+    /// [`set_stroke_radial_gradient`](Self::set_stroke_radial_gradient) /
+    /// [`set_stroke_conic_gradient`](Self::set_stroke_conic_gradient)) —
     /// whichever was set last.
     pub fn set_stroke_color(&mut self, color: Rgba) -> Result<()> {
         let Rgba { r, g, b, a } = color;
@@ -742,7 +755,8 @@ impl Shape<'_> {
     /// Same semantics as [`gradient`](Self::gradient), but for the
     /// stroke gradient configured via
     /// [`set_stroke_linear_gradient`](Self::set_stroke_linear_gradient) /
-    /// [`set_stroke_radial_gradient`](Self::set_stroke_radial_gradient).
+    /// [`set_stroke_radial_gradient`](Self::set_stroke_radial_gradient) /
+    /// [`set_stroke_conic_gradient`](Self::set_stroke_conic_gradient).
     pub fn stroke_gradient(&self) -> Result<Option<BorrowedGradient<'_>>> {
         let mut grad: sys::Tvg_Gradient = core::ptr::null_mut();
         Error::from_raw(unsafe { sys::tvg_shape_get_stroke_gradient(self.raw, &raw mut grad) })?;
@@ -766,9 +780,19 @@ impl Shape<'_> {
     /// Companion to [`set_radial_gradient`](Self::set_radial_gradient)
     /// on the fill side. The underlying C call
     /// (`tvg_shape_set_stroke_gradient`) takes a polymorphic
-    /// `Tvg_Gradient`, so both gradient kinds are accepted as a stroke
+    /// `Tvg_Gradient`, so every gradient kind is accepted as a stroke
     /// fill.
     pub fn set_stroke_radial_gradient(&mut self, grad: RadialGradient<'_>) -> Result<()> {
+        Error::from_raw(unsafe { sys::tvg_shape_set_stroke_gradient(self.raw, grad.into_raw()) })
+    }
+
+    /// Sets a conic gradient as the stroke fill.
+    ///
+    /// Companion to [`set_conic_gradient`](Self::set_conic_gradient)
+    /// on the fill side.
+    ///
+    /// *Experimental in `ThorVG` (since 1.1.3); the API may change.*
+    pub fn set_stroke_conic_gradient(&mut self, grad: ConicGradient<'_>) -> Result<()> {
         Error::from_raw(unsafe { sys::tvg_shape_set_stroke_gradient(self.raw, grad.into_raw()) })
     }
 
