@@ -202,14 +202,14 @@ impl<'eng> Animation<'eng> {
 
 impl Drop for Animation<'_> {
     fn drop(&mut self) {
-        // Detach any asset resolver while the picture is still alive:
-        // `tvg_animation_del` frees it, and the borrowed `picture` field
-        // drops only afterwards, so its own unregistration would touch
-        // freed memory.
-        let _ = self.picture.clear_asset_resolver();
+        // `tvg_animation_del` frees the picture, and with it thorvg's
+        // pointer to the picture's resolver closure. Free the closure
+        // only then, and without touching the freed handle: the borrowed
+        // `picture` field drops afterwards and must find nothing to do.
         unsafe {
             sys::tvg_animation_del(self.raw);
         }
+        self.picture.drop_resolver_after_release();
     }
 }
 

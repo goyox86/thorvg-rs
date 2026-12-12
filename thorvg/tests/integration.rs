@@ -1239,6 +1239,143 @@ fn test_asset_resolver_invoked_during_lottie_render() {
 }
 
 #[test]
+fn test_asset_resolver_kept_when_change_refused_after_load() {
+    // Once a picture is loaded, ThorVG refuses to replace or clear its
+    // resolver and keeps calling the one it has: the Lottie builder
+    // resolves the image asset lazily, on `set_frame`. The original
+    // closure must therefore stay alive, and it must be the one called.
+    use alloc::sync::Arc;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    let engine = Thorvg::init(0).unwrap();
+    let mut lottie = engine.lottie_animation().unwrap();
+    let original = Arc::new(AtomicUsize::new(0));
+    let replacement = Arc::new(AtomicUsize::new(0));
+
+    let counter = Arc::clone(&original);
+    lottie
+        .picture_mut()
+        .set_asset_resolver(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            None
+        })
+        .unwrap();
+    lottie.load_data(LOTTIE_RESOLVER_JSON).unwrap();
+
+    let counter = Arc::clone(&replacement);
+    let r = lottie.picture_mut().set_asset_resolver(move |_| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        None
+    });
+    assert_eq!(r, Err(Error::InsufficientCondition));
+    assert_eq!(
+        lottie.picture_mut().clear_asset_resolver(),
+        Err(Error::InsufficientCondition)
+    );
+
+    let total = lottie.total_frame().unwrap();
+    let _ = lottie.set_frame(total * 0.5);
+    assert!(original.load(Ordering::SeqCst) >= 1);
+    assert_eq!(replacement.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn test_asset_resolver_freed_only_when_thorvg_lets_go() {
+    // The closure holds `token`, so the strong count shows whether the
+    // closure is still alive.
+    use alloc::sync::Arc;
+
+    let engine = Thorvg::init(0).unwrap();
+    let token = Arc::new(());
+    let with_resolver = |loaded: bool| {
+        let t = Arc::clone(&token);
+        let mut pic = engine.picture().unwrap();
+        pic.set_asset_resolver(move |_| {
+            let _ = &t;
+            None
+        })
+        .unwrap();
+        if loaded {
+            pic.load_data(LOTTIE_RESOLVER_JSON, MimeType::Lottie, None).unwrap();
+        }
+        pic
+    };
+
+    // Handed to a scene before loading: thorvg detaches the resolver,
+    // so the closure is freed.
+    let mut scene = engine.scene().unwrap();
+    scene.add(with_resolver(false)).unwrap();
+    assert_eq!(Arc::strong_count(&token), 1);
+
+    // Handed to a scene after loading: thorvg keeps the resolver, so
+    // the closure must stay alive.
+    scene.add(with_resolver(true)).unwrap();
+    assert_eq!(Arc::strong_count(&token), 2);
+
+    // Dropping a loaded, owned picture destroys it first, then frees
+    // the closure.
+    drop(with_resolver(true));
+    assert_eq!(Arc::strong_count(&token), 2);
+
+    // An animation frees its picture's closure once it has deleted the
+    // picture.
+    let mut lottie = engine.lottie_animation().unwrap();
+    let t = Arc::clone(&token);
+    lottie
+        .picture_mut()
+        .set_asset_resolver(move |_| {
+            let _ = &t;
+            None
+        })
+        .unwrap();
+    lottie.load_data(LOTTIE_RESOLVER_JSON).unwrap();
+    assert_eq!(Arc::strong_count(&token), 3);
+    drop(lottie);
+    assert_eq!(Arc::strong_count(&token), 2);
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn test_asset_resolver_order() {
+    // The fixture's image is `image/logo.png` under the resource path.
+    // With the file in place, ThorVG resolves it itself, so the default
+    // resolver is never asked while an overriding one is asked first.
+    use alloc::sync::Arc;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = std::env::temp_dir().join(format!("thorvg-rs-resolver-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("image")).unwrap();
+    std::fs::write(dir.join("image/logo.png"), include_bytes!("assets/logo.png")).unwrap();
+    let rpath = dir.to_str().unwrap();
+
+    let engine = Thorvg::init(0).unwrap();
+    let mut calls = [0, 0];
+    for (overriding, calls) in [false, true].into_iter().zip(&mut calls) {
+        let mut lottie = engine.lottie_animation().unwrap();
+        let counter = Arc::new(AtomicUsize::new(0));
+        let c = Arc::clone(&counter);
+        let resolver = move |_: &str| {
+            c.fetch_add(1, Ordering::SeqCst);
+            None
+        };
+        let pic = lottie.picture_mut();
+        if overriding {
+            pic.set_overriding_asset_resolver(resolver).unwrap();
+        } else {
+            pic.set_asset_resolver(resolver).unwrap();
+        }
+        pic.load_data(LOTTIE_RESOLVER_JSON, MimeType::Lottie, Some(rpath)).unwrap();
+        let total = lottie.total_frame().unwrap();
+        let _ = lottie.set_frame(total * 0.5);
+        *calls = counter.load(Ordering::SeqCst);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    assert_eq!(calls[0], 0, "default resolver: ThorVG found the file itself");
+    assert!(calls[1] >= 1, "overriding resolver: asked before ThorVG");
+}
+
+#[test]
 fn test_asset_resolver_returns_bytes_path() {
     // Same as above, but the resolver returns `Some(bytes)` so the
     // trampoline takes the success branch and forwards the payload

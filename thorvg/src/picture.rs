@@ -477,16 +477,20 @@ impl Picture<'_> {
     ///
     /// The closure is stored inside this `Picture` and lives for
     /// the picture's lifetime; calling `set_asset_resolver` again
-    /// replaces the previous closure (and drops it).
+    /// replaces the previous closure (and drops it). A loaded picture
+    /// handed to a canvas or scene keeps its resolver in thorvg, so the
+    /// closure is then leaked rather than freed.
     ///
     /// *Experimental in `ThorVG`; the API may change.*
     ///
     /// Must be called **before** [`Picture::load`] /
     /// [`Picture::load_from_str`]: installing a resolver after the
     /// document is loaded has no effect on that document's assets, and
-    /// thorvg reports it as [`Error::InsufficientCondition`]. If the
-    /// closure returns `None`, thorvg falls back to its built-in
-    /// resolution mechanism for that asset.
+    /// thorvg reports it as [`Error::InsufficientCondition`]. thorvg
+    /// first resolves each asset itself (embedded data, then the
+    /// referenced file) and asks the closure only when that fails. To
+    /// ask the closure first, use
+    /// [`set_overriding_asset_resolver`](Self::set_overriding_asset_resolver).
     ///
     /// ```ignore
     /// pic.set_asset_resolver(|src| {
@@ -512,21 +516,40 @@ impl Picture<'_> {
     where
         F: FnMut(&str) -> Option<(alloc::vec::Vec<u8>, MimeType)> + Send + 'static,
     {
-        // Detach any previous resolver from the C side first.
-        // Without this, replacing `self.resolver` would drop the
-        // old Box while the C side still holds its address — any
-        // asset resolution in between would dereference freed memory.
-        if self.resolver.is_some() {
-            unsafe {
-                sys::tvg_picture_set_asset_resolver(
-                    self.raw,
-                    None,
-                    core::ptr::null_mut(),
-                    false,
-                );
-            }
-            self.resolver = None;
-        }
+        self.install_asset_resolver(resolver, /* fallback = */ true)
+    }
+
+    /// Installs a Rust closure as an external-asset resolver that
+    /// thorvg asks before resolving the asset itself.
+    ///
+    /// thorvg falls back to its own resolution (the referenced file)
+    /// only when the closure returns `None`. Embedded asset data is
+    /// still loaded without asking the closure. In every other respect
+    /// this matches [`set_asset_resolver`](Self::set_asset_resolver):
+    /// only image assets reach the closure, it must be installed before
+    /// loading, and installing it replaces any previous resolver.
+    ///
+    /// *Experimental in `ThorVG` (since 1.1.4); the API may change.*
+    ///
+    /// # Panics
+    ///
+    /// See [`set_asset_resolver`](Self::set_asset_resolver).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InsufficientCondition`] if the picture is
+    /// already loaded.
+    pub fn set_overriding_asset_resolver<F>(&mut self, resolver: F) -> Result<()>
+    where
+        F: FnMut(&str) -> Option<(alloc::vec::Vec<u8>, MimeType)> + Send + 'static,
+    {
+        self.install_asset_resolver(resolver, /* fallback = */ false)
+    }
+
+    fn install_asset_resolver<F>(&mut self, resolver: F, fallback: bool) -> Result<()>
+    where
+        F: FnMut(&str) -> Option<(alloc::vec::Vec<u8>, MimeType)> + Send + 'static,
+    {
         // Heap-allocate the concrete closure and hand thorvg a thin
         // pointer to it.  No `dyn`, no double box: the monomorphized
         // `resolver_trampoline::<F>` casts the pointer back to
@@ -535,22 +558,36 @@ impl Picture<'_> {
         let raw_f: *mut F = alloc::boxed::Box::into_raw(boxed);
         // SAFETY: `Box::into_raw` never returns null.
         let data = unsafe { core::ptr::NonNull::new_unchecked(raw_f.cast::<()>()) };
-        self.resolver = Some(ErasedResolver {
+        let new = ErasedResolver {
             data,
             drop_fn: drop_resolver::<F>,
-        });
-        // SAFETY: `data` references a heap allocation owned by
-        // `self.resolver`; `Picture::Drop` unregisters the resolver
-        // before that allocation is freed, so C never dereferences
-        // a dangling pointer.
+        };
+        // Register the new closure before dropping the old one. thorvg
+        // replaces its stored pointer only on success (it refuses once
+        // the picture is loaded), so on failure it still points at the
+        // old closure, which must stay alive; on success it no longer
+        // references the old one.
         Error::from_raw(unsafe {
             sys::tvg_picture_set_asset_resolver(
                 self.raw,
                 Some(resolver_trampoline::<F>),
                 data.as_ptr().cast::<core::ffi::c_void>(),
-                /* fallback = */ true,
+                fallback,
             )
-        })
+        })?;
+        // SAFETY: `data` now lives in `self.resolver`; `Picture::Drop`
+        // unregisters the resolver before that allocation is freed.
+        self.resolver = Some(new);
+        Ok(())
+    }
+
+    /// Drops the resolver closure without unregistering it.
+    ///
+    /// For an owner that has just destroyed the C picture (an animation
+    /// deletes its own), after which thorvg cannot call the closure and
+    /// the handle must not be touched.
+    pub(crate) fn drop_resolver_after_release(&mut self) {
+        self.resolver = None;
     }
 
     /// Removes any previously installed asset resolver.
@@ -560,13 +597,17 @@ impl Picture<'_> {
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`] if the underlying engine reports a failure.
+    /// Returns [`Error::InsufficientCondition`] if the picture is
+    /// already loaded; thorvg then keeps the resolver, so the closure
+    /// stays installed too.
     pub fn clear_asset_resolver(&mut self) -> Result<()> {
-        let r = Error::from_raw(unsafe {
+        Error::from_raw(unsafe {
             sys::tvg_picture_set_asset_resolver(self.raw, None, core::ptr::null_mut(), false)
-        });
+        })?;
+        // Only now that thorvg has let go of the pointer (it refuses
+        // once the picture is loaded) is it safe to free the closure.
         self.resolver = None;
-        r
+        Ok(())
     }
 
     /// Retrieves a paint object from the picture scene by its unique ID.
@@ -612,20 +653,25 @@ impl Paint for Picture<'_> {
 
 impl Drop for Picture<'_> {
     fn drop(&mut self) {
-        // Unregister any installed resolver BEFORE freeing the C
-        // handle and our resolver Box.  The C side keeps a pointer
-        // into our Box for asset resolution; if we let the Box drop
-        // first, a subsequent resolution would dereference freed
-        // memory.  This matters for the `owned == false` branch too
-        // because the underlying paint may outlive this wrapper.
-        if self.resolver.is_some() {
-            unsafe {
-                sys::tvg_picture_set_asset_resolver(self.raw, None, core::ptr::null_mut(), false);
-            }
-        }
+        // thorvg keeps a pointer to the resolver closure until the C
+        // picture is gone or the resolver is detached, and it refuses to
+        // detach once the picture is loaded. Free the closure only after
+        // one of the two.
+        let resolver = self.resolver.take();
         if self.owned {
             unsafe {
                 sys::tvg_paint_rel(self.raw);
+            }
+            drop(resolver);
+        } else if let Some(resolver) = resolver {
+            // A canvas or scene owns the C picture now, and it may
+            // outlive this wrapper. If thorvg refuses to detach, it may
+            // still call the closure: leak it rather than free it.
+            let r = unsafe {
+                sys::tvg_picture_set_asset_resolver(self.raw, None, core::ptr::null_mut(), false)
+            };
+            if r != sys::Tvg_Result::TVG_RESULT_SUCCESS {
+                core::mem::forget(resolver);
             }
         }
     }
