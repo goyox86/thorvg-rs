@@ -1774,6 +1774,88 @@ fn test_canvas_dirty_regions_lifecycle() {
     }
 }
 
+#[test]
+fn test_partial_rendering_redraws_only_what_changed() {
+    // A red square moves 16px right between two draws while a blue one
+    // stays put, over a green background painted into the target
+    // directly. A third draw follows with nothing changed.
+    const GREEN: u32 = 0xff00_ff00;
+    const RED: u32 = 0xff00_00ff;
+    const BLUE: u32 = 0xffff_0000;
+    struct Run {
+        second: Vec<Region>,
+        third: Vec<Region>,
+        px: Vec<u32>,
+    }
+    fn run(option: EngineOption, clear: bool) -> Run {
+        let engine = Thorvg::init(0).unwrap();
+        let mut canvas = engine.sw_canvas(option).unwrap();
+        let mut buffer = vec![GREEN; 64 * 64];
+        unsafe { canvas.set_target(&mut buffer, 64, 64, 64, ColorSpace::ABGR8888) }.unwrap();
+        let mut fixed = engine.shape().unwrap();
+        fixed.append_rect(Rect::new(48.0, 48.0, 8.0, 8.0)).unwrap();
+        fixed.set_fill_color(Rgba::new(0, 0, 255, 255)).unwrap();
+        canvas.add(fixed).unwrap();
+        let mut mover = engine.shape().unwrap();
+        mover.append_rect(Rect::new(0.0, 0.0, 8.0, 8.0)).unwrap();
+        mover.set_fill_color(Rgba::new(255, 0, 0, 255)).unwrap();
+        let mover_raw = mover.raw();
+        canvas.add(mover).unwrap();
+
+        canvas.draw(clear).unwrap();
+        canvas.sync().unwrap();
+        // SAFETY: the canvas owns the shape and keeps it alive.
+        unsafe { thorvg_sys::tvg_paint_translate(mover_raw, 16.0, 0.0) };
+        canvas.update().unwrap();
+        canvas.draw(clear).unwrap();
+        let mut second = canvas.dirty_regions().unwrap();
+        second.sort_by_key(|r| (r.x_min, r.y_min));
+        canvas.sync().unwrap();
+        canvas.update().unwrap();
+        canvas.draw(clear).unwrap();
+        let third = canvas.dirty_regions().unwrap();
+        canvas.sync().unwrap();
+        drop(canvas);
+        Run { second, third, px: buffer }
+    }
+    let at = |px: &[u32], x: usize, y: usize| px[y * 64 + x];
+    let full = Region { x_min: 0, y_min: 0, x_max: 64, y_max: 64 };
+
+    // Partial rendering: only the old and new squares are cleared and
+    // repainted. The old square's area is cleared to transparent, so the
+    // background there is lost; everything else is left untouched.
+    for option in [EngineOption::Default, EngineOption::SmartRender] {
+        let r = run(option, false);
+        let old = Region { x_min: 0, y_min: 0, x_max: 8, y_max: 8 };
+        let new = Region { x_min: 16, y_min: 0, x_max: 24, y_max: 8 };
+        assert_eq!(r.second, [old, new], "{option:?}");
+        assert!(r.third.is_empty(), "{option:?}: nothing changed, got {:?}", r.third);
+        assert_eq!(at(&r.px, 2, 2), 0, "{option:?}: old square cleared");
+        assert_eq!(at(&r.px, 18, 2), RED, "{option:?}");
+        assert_eq!(at(&r.px, 50, 50), BLUE, "{option:?}");
+        assert_eq!(at(&r.px, 30, 40), GREEN, "{option:?}: background kept");
+    }
+
+    // `draw(true)` repaints the whole target every time.
+    let r = run(EngineOption::Default, true);
+    assert_eq!(r.second, [full]);
+    assert_eq!(r.third, [full]);
+    assert_eq!(at(&r.px, 2, 2), 0);
+    assert_eq!(at(&r.px, 30, 40), 0, "whole target cleared");
+    assert_eq!(at(&r.px, 18, 2), RED);
+
+    // Without partial rendering `draw(false)` clears nothing: the moved
+    // square leaves a trail over the background.
+    for option in [EngineOption::None, EngineOption::Aliased] {
+        let r = run(option, false);
+        assert_eq!(r.second, [full], "{option:?}");
+        assert_eq!(r.third, [full], "{option:?}");
+        assert_eq!(at(&r.px, 2, 2), RED, "{option:?}: trail");
+        assert_eq!(at(&r.px, 18, 2), RED, "{option:?}");
+        assert_eq!(at(&r.px, 30, 40), GREEN, "{option:?}");
+    }
+}
+
 // ── Opaque color spaces ────────────────────────────────────────────
 
 #[test]
