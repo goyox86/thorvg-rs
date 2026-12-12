@@ -450,6 +450,7 @@ impl Picture<'_> {
                     self.raw,
                     None,
                     core::ptr::null_mut(),
+                    false,
                 );
             }
             self.resolver = None;
@@ -475,6 +476,7 @@ impl Picture<'_> {
                 self.raw,
                 Some(resolver_trampoline::<F>),
                 data.as_ptr().cast::<core::ffi::c_void>(),
+                /* fallback = */ true,
             )
         })
     }
@@ -489,7 +491,7 @@ impl Picture<'_> {
     /// Returns an [`Error`] if the underlying engine reports a failure.
     pub fn clear_asset_resolver(&mut self) -> Result<()> {
         let r = Error::from_raw(unsafe {
-            sys::tvg_picture_set_asset_resolver(self.raw, None, core::ptr::null_mut())
+            sys::tvg_picture_set_asset_resolver(self.raw, None, core::ptr::null_mut(), false)
         });
         self.resolver = None;
         r
@@ -546,7 +548,7 @@ impl Drop for Picture<'_> {
         // because the underlying paint may outlive this wrapper.
         if self.resolver.is_some() {
             unsafe {
-                sys::tvg_picture_set_asset_resolver(self.raw, None, core::ptr::null_mut());
+                sys::tvg_picture_set_asset_resolver(self.raw, None, core::ptr::null_mut(), false);
             }
         }
         if self.owned {
