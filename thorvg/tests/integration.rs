@@ -1668,6 +1668,111 @@ fn test_load_raw_opaque_colorspaces() {
 }
 
 #[test]
+fn test_load_data_static_requires_nul_terminator() {
+    let engine = Thorvg::init(0).unwrap();
+    let svg: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="4"/>"#;
+
+    let mut pic = engine.picture().unwrap();
+    let unterminated = svg.to_vec().leak();
+    assert_eq!(
+        pic.load_data_static(unterminated, MimeType::Svg, None),
+        Err(Error::InvalidArguments)
+    );
+    assert_eq!(
+        pic.load_data_static(alloc::vec::Vec::new().leak(), MimeType::Svg, None),
+        Err(Error::InvalidArguments)
+    );
+
+    let mut terminated = svg.to_vec();
+    terminated.push(0);
+    pic.load_data_static(terminated.leak(), MimeType::Svg, None).unwrap();
+    assert_eq!(pic.size().unwrap(), (8.0, 4.0));
+}
+
+#[test]
+fn test_load_data_static_lottie_parses_in_place() {
+    // The Lottie loader parses a borrowed buffer in place: the reason
+    // `load_data_static` takes `&'static mut`.
+    const LOTTIE: &[u8] = include_bytes!("../../thorvg-sys/thorvg/test/resources/test.lot");
+    let engine = Thorvg::init(0).unwrap();
+    let mut buf = LOTTIE.to_vec();
+    buf.push(0);
+    let buf: &'static mut [u8] = buf.leak();
+    let (ptr, len) = (buf.as_ptr(), buf.len());
+
+    let mut pic = engine.picture().unwrap();
+    pic.load_data_static(buf, MimeType::Lottie, None).unwrap();
+    let (w, h) = pic.size().unwrap();
+    assert!(w > 0.0 && h > 0.0);
+    // SAFETY: the leaked buffer is never freed, and thorvg is not
+    // running while it is read here.
+    let after = unsafe { core::slice::from_raw_parts(ptr, len) };
+    assert_ne!(&after[..len - 1], LOTTIE);
+}
+
+#[test]
+fn test_load_raw_static_converts_in_place() {
+    // A straight-alpha buffer is premultiplied in place when drawn:
+    // the reason `load_raw_static` takes `&'static mut`.
+    let engine = Thorvg::init(0).unwrap();
+    let mut canvas = engine.sw_canvas(EngineOption::Default).unwrap();
+    let mut target = vec![0u32; 16];
+    unsafe { canvas.set_target(&mut target, 4, 4, 4, ColorSpace::ABGR8888) }.unwrap();
+
+    let pixels: &'static mut [u32] = vec![0x8000_00ffu32; 16].leak();
+    let ptr = pixels.as_ptr();
+    let mut pic = engine.picture().unwrap();
+    pic.load_raw_static(pixels, 4, 4, ColorSpace::ABGR8888S).unwrap();
+    canvas.add(pic).unwrap();
+    canvas.draw(true).unwrap();
+    canvas.sync().unwrap();
+
+    // SAFETY: the leaked buffer is never freed, and drawing finished.
+    let first = unsafe { ptr.read() };
+    assert_eq!(first >> 24, 0x80, "alpha kept");
+    assert!(
+        (0x7f..=0x80).contains(&(first & 0xff)),
+        "red premultiplied by alpha 0x80 in place, got {first:#010x}"
+    );
+}
+
+#[test]
+fn test_load_pixels_static_strided() {
+    // 2x2 opaque image in rows of 3: the padding column must not show.
+    let engine = Thorvg::init(0).unwrap();
+    let mut canvas = engine.sw_canvas(EngineOption::Default).unwrap();
+    let mut target = vec![0u32; 4];
+    unsafe { canvas.set_target(&mut target, 2, 2, 2, ColorSpace::ABGR8888) }.unwrap();
+
+    const RED: u32 = 0xff00_00ff;
+    const PAD: u32 = 0xffff_0000;
+    let mut pic = engine.picture().unwrap();
+    assert_eq!(
+        pic.load_pixels_static(vec![RED; 5].leak(), 3, 2, 2, ColorSpace::ABGR8888),
+        Err(Error::InvalidArguments),
+        "shorter than stride * h"
+    );
+    assert_eq!(
+        pic.load_pixels_static(vec![RED; 6].leak(), 1, 2, 2, ColorSpace::ABGR8888),
+        Err(Error::InvalidArguments),
+        "stride below width"
+    );
+    pic.load_pixels_static(
+        vec![RED, RED, PAD, RED, RED, PAD].leak(),
+        3,
+        2,
+        2,
+        ColorSpace::ABGR8888,
+    )
+    .unwrap();
+    canvas.add(pic).unwrap();
+    canvas.draw(true).unwrap();
+    canvas.sync().unwrap();
+    drop(canvas);
+    assert_eq!(target, [RED; 4]);
+}
+
+#[test]
 fn test_sw_canvas_rejects_opaque_colorspace_target() {
     let engine = Thorvg::init(0).unwrap();
     let mut canvas = engine.sw_canvas(EngineOption::Default).unwrap();

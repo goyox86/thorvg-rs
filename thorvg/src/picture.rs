@@ -182,7 +182,7 @@ impl Picture<'_> {
     /// this requires a working filesystem at runtime even though it
     /// compiles under `no_std`. On bare-metal targets with no libc
     /// filesystem it returns an error; embed the asset and use
-    /// [`load_data_static`](Self::load_data_static) instead.
+    /// [`load_data`](Self::load_data) instead.
     ///
     /// # Errors
     ///
@@ -216,8 +216,8 @@ impl Picture<'_> {
     /// for self-contained content. Because `copy` is `true`, the
     /// caller's `data` may be freed as soon as this returns.
     ///
-    /// For zero-copy loading of `'static` buffers (e.g.
-    /// `include_bytes!(...)`), use [`load_data_static`](Self::load_data_static).
+    /// To hand thorvg a buffer without copying it, use
+    /// [`load_data_static`](Self::load_data_static).
     ///
     /// # Errors
     ///
@@ -231,36 +231,59 @@ impl Picture<'_> {
         mime: MimeType,
         resource_path: Option<&str>,
     ) -> Result<()> {
-        load_data_inner(self.raw, data, mime, resource_path, /* copy = */ true)
+        load_data_inner(self.raw, data.as_ptr(), data.len(), mime, resource_path, /* copy = */ true)
     }
 
-    /// Loads a picture from `'static` memory without copying.
+    /// Loads a picture from memory without copying, handing `data` to
+    /// thorvg for good.
     ///
-    /// thorvg borrows `data` (the underlying call passes `copy =
-    /// false`); the `'static` bound enforces at the type level that the
-    /// buffer outlives the picture. Typical use:
-    /// `pic.load_data_static(include_bytes!("logo.svg"), MimeType::Svg, None)`.
+    /// thorvg keeps reading `data` for as long as the picture (or a
+    /// duplicate of it) exists, and some loaders modify it: the Lottie
+    /// loader parses JSON in place. It also expects the text formats to
+    /// be NUL-terminated, so `data` must end with a `0` byte, which is
+    /// not part of the content. Hence `&'static mut`: obtain one from
+    /// `Box::leak`, or from a `StaticCell`-style cell on embedded
+    /// targets. Data in read-only memory, such as `include_bytes!`, has
+    /// to be copied, which is what [`load_data`](Self::load_data) does.
+    ///
+    /// ```
+    /// # let engine = thorvg::Thorvg::init(0).unwrap();
+    /// # let mut pic = engine.picture().unwrap();
+    /// let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>"#;
+    /// let mut buf = svg.to_vec();
+    /// buf.push(0);
+    /// pic.load_data_static(buf.leak(), thorvg::MimeType::Svg, None).unwrap();
+    /// ```
     ///
     /// # Errors
     ///
-    /// Same conditions as [`load_data`](Self::load_data).
+    /// - [`Error::InvalidArguments`] if `data` does not end with a `0`
+    ///   byte, or for any reason [`load_data`](Self::load_data) gives.
+    /// - [`Error::NotSupported`] as for [`load_data`](Self::load_data).
     ///
     /// # Compile-time safety
     ///
     /// ```compile_fail,E0597
     /// let engine = thorvg::Thorvg::init(0).unwrap();
     /// let mut pic = engine.picture().unwrap();
-    /// let local = vec![0u8; 32];
-    /// pic.load_data_static(&local, thorvg::MimeType::Svg, None).unwrap();
+    /// let mut local = vec![0u8; 32];
+    /// pic.load_data_static(&mut local, thorvg::MimeType::Svg, None).unwrap();
     /// // error[E0597]: `local` does not live long enough
     /// ```
     pub fn load_data_static(
         &mut self,
-        data: &'static [u8],
+        data: &'static mut [u8],
         mime: MimeType,
         resource_path: Option<&str>,
     ) -> Result<()> {
-        load_data_inner(self.raw, data, mime, resource_path, /* copy = */ false)
+        // The SVG and Lottie loaders `strlen` borrowed input (the copying
+        // path appends the terminator itself), so it must carry one.
+        let Some((&mut 0, content)) = data.split_last_mut() else {
+            return Err(Error::InvalidArguments);
+        };
+        // `as_mut_ptr`: thorvg may write through this pointer.
+        let len = content.len();
+        load_data_inner(self.raw, content.as_mut_ptr().cast_const(), len, mime, resource_path, false)
     }
 
     /// Loads raw image data (a `w` x `h` pixel buffer), copying `data`
@@ -288,27 +311,76 @@ impl Picture<'_> {
         h: u32,
         cs: crate::ColorSpace,
     ) -> Result<()> {
-        load_raw_inner(self.raw, data, w, h, cs, /* copy = */ true)
+        load_raw_inner(self.raw, data.as_ptr(), data.len(), w, h, cs, /* copy = */ true)
     }
 
-    /// Loads raw image data from `'static` memory without copying.
+    /// Loads raw image data without copying, handing `data` to thorvg
+    /// for good.
     ///
-    /// thorvg borrows `data` (the underlying call passes `copy =
-    /// false`); the `'static` bound enforces at the type level that the
-    /// buffer outlives the picture. Layout requirements match
-    /// [`load_raw`](Self::load_raw).
+    /// thorvg keeps reading `data` for as long as the picture (or a
+    /// duplicate of it) exists, and converts it in place when its
+    /// channel order differs from the canvas's or its alpha is straight
+    /// (`*S` colorspaces), so the buffer's contents change. Hence
+    /// `&'static mut`: obtain one from `Box::leak`, or from a
+    /// `StaticCell`-style cell on embedded targets. Layout requirements
+    /// match [`load_raw`](Self::load_raw); for rows with padding, use
+    /// [`load_pixels_static`](Self::load_pixels_static).
     ///
     /// # Errors
     ///
     /// Same conditions as [`load_raw`](Self::load_raw).
     pub fn load_raw_static(
         &mut self,
-        data: &'static [u32],
+        data: &'static mut [u32],
         w: u32,
         h: u32,
         cs: crate::ColorSpace,
     ) -> Result<()> {
-        load_raw_inner(self.raw, data, w, h, cs, /* copy = */ false)
+        // `as_mut_ptr`: thorvg may write through this pointer.
+        let len = data.len();
+        load_raw_inner(self.raw, data.as_mut_ptr().cast_const(), len, w, h, cs, /* copy = */ false)
+    }
+
+    /// Loads raw image data whose rows may be padded, without copying,
+    /// handing `data` to thorvg for good.
+    ///
+    /// Rows start `stride` pixels apart, and each holds `w` pixels
+    /// followed by padding. `data` must hold `stride * h` elements, the
+    /// last row's padding included. Ownership works as in
+    /// [`load_raw_static`](Self::load_raw_static): thorvg keeps the
+    /// buffer and may convert it in place.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidArguments`] if `w` or `h` is zero,
+    /// `stride` is less than `w`, or `data` is shorter than
+    /// `stride * h`.
+    pub fn load_pixels_static(
+        &mut self,
+        data: &'static mut [u32],
+        stride: u32,
+        w: u32,
+        h: u32,
+        cs: crate::ColorSpace,
+    ) -> Result<()> {
+        // thorvg walks `w` pixels of every row in place; require whole
+        // rows so wide SIMD loops stay inside the buffer too.
+        let needed = u64::from(stride) * u64::from(h);
+        if stride < w || (data.len() as u64) < needed {
+            return Err(Error::InvalidArguments);
+        }
+        Error::from_raw(unsafe {
+            sys::tvg_picture_load_pixels(
+                self.raw,
+                // `as_mut_ptr`: thorvg may write through this pointer.
+                data.as_mut_ptr().cast_const(),
+                stride,
+                w,
+                h,
+                cs.to_raw(),
+                /* user_owned = */ true,
+            )
+        })
     }
 
     /// Resizes the picture content to fit `w` x `h`, preserving aspect
@@ -562,7 +634,8 @@ impl Drop for Picture<'_> {
 #[allow(clippy::cast_possible_truncation)]
 fn load_data_inner(
     raw: sys::Tvg_Paint,
-    data: &[u8],
+    data: *const u8,
+    len: usize,
     mime: MimeType,
     resource_path: Option<&str>,
     copy: bool,
@@ -572,8 +645,8 @@ fn load_data_inner(
     Error::from_raw(unsafe {
         sys::tvg_picture_load_data(
             raw,
-            data.as_ptr().cast::<core::ffi::c_char>(),
-            data.len() as u32,
+            data.cast::<core::ffi::c_char>(),
+            len as u32,
             mime.as_c_str().as_ptr(),
             rpath_ptr,
             copy,
@@ -583,7 +656,8 @@ fn load_data_inner(
 
 fn load_raw_inner(
     raw: sys::Tvg_Paint,
-    data: &[u32],
+    data: *const u32,
+    len: usize,
     w: u32,
     h: u32,
     cs: crate::ColorSpace,
@@ -600,10 +674,10 @@ fn load_raw_inner(
     let Some(needed) = u64::from(w).checked_mul(u64::from(h)) else {
         return Err(Error::InvalidArguments);
     };
-    if (data.len() as u64) < needed {
+    if (len as u64) < needed {
         return Err(Error::InvalidArguments);
     }
-    Error::from_raw(unsafe { sys::tvg_picture_load_raw(raw, data.as_ptr(), w, h, cs.to_raw(), copy) })
+    Error::from_raw(unsafe { sys::tvg_picture_load_raw(raw, data, w, h, cs.to_raw(), copy) })
 }
 
 /// FFI trampoline that bridges thorvg's C callback to the boxed
