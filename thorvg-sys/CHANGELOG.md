@@ -373,6 +373,12 @@ stayed at 1.0.5. Bundles **ThorVG 1.0.5**.
   welding across `tvgLock.h`, `tvgInitializer.cpp`, `tvgRender.cpp`,
   `tvgSwRenderer.cpp`, and `tvgSwMemPool.cpp`.
 
+[0.5.0+thorvg-1.1.4]: https://github.com/goyox86/thorvg-rs/releases/tag/thorvg-sys-v0.5.0
+[0.4.0+thorvg-1.1.2]: https://github.com/goyox86/thorvg-rs/releases/tag/thorvg-sys-v0.4.0
+[0.3.2+thorvg-1.1.0]: https://github.com/goyox86/thorvg-rs/releases/tag/thorvg-sys-v0.3.2
+[0.3.1+thorvg-1.1.0]: https://github.com/goyox86/thorvg-rs/releases/tag/thorvg-sys-v0.3.1
+[0.3.0+thorvg-1.0.7]: https://github.com/goyox86/thorvg-rs/releases/tag/thorvg-sys-v0.3.0
+[0.2.1+thorvg-1.0.6]: https://github.com/goyox86/thorvg-rs/releases/tag/thorvg-sys-v0.2.1
 [0.2.0+thorvg-1.0.6]: https://github.com/goyox86/thorvg-rs/releases/tag/thorvg-sys-v0.2.0
 [0.1.0+thorvg-1.0.5]: https://github.com/goyox86/thorvg-rs/releases/tag/thorvg-sys-v0.1.0
 
