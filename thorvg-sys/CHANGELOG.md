@@ -27,8 +27,10 @@ Every other binding change is an addition.
 
 ### Changed
 
-- **Bundled ThorVG 1.1.2 → 1.1.4**, skipping 1.1.3, which fails to
-  build for 32-bit RISC-V. The vendored submodule tracks the rebased
+- **Bundled ThorVG 1.1.2 → 1.1.4**, as requested in [#15] by
+  [@BenjaminHalko], skipping 1.1.3, which fails to build for 32-bit
+  RISC-V; the fix ([thorvg/thorvg#4995], also by [@BenjaminHalko])
+  shipped in 1.1.4. The vendored submodule tracks the rebased
   `bare-metal/v1.1.4` patch branch; the seven-patch series applied
   unchanged and `THORVG_VERSION_STRING` is updated to match. Upstream's
   new locks around engine init / term are `StrictKey`s, which are inert
@@ -59,13 +61,15 @@ Every other binding change is an addition.
   its SIMD macros (`THORVG_NEON_VECTOR_SUPPORT` → `THORVG_NEON_SUPPORT`)
   and moved the SIMD code into `tvgSwRasterSimd.cpp`, so this is the
   first release in which the define takes effect. Other arches and
-  bare-metal targets are still built without SIMD.
+  bare-metal targets are still built without SIMD. ([#14] by
+  [@BenjaminHalko])
 
 ### Added
 
 - **`THORVG_SRC`** — when set, the vendored build compiles (and bindgen
   reads) that ThorVG checkout instead of the bundled submodule, for
-  crates that carry their own ThorVG patches.
+  crates that carry their own ThorVG patches. ([#13] by
+  [@BenjaminHalko])
 - **`tvg_conic_gradient_new`** / **`tvg_conic_gradient_set`** /
   **`tvg_conic_gradient_get`** and **`Tvg_Type::TVG_TYPE_CONIC_GRAD`** —
   a gradient that sweeps one full turn around a center point.
@@ -90,11 +94,12 @@ experimental upstream.
   every cross target, which dropped the GNU / musl environment and its
   float ABI; on `armv7-unknown-linux-gnueabihf` libclang then picked the
   soft-float glibc headers and failed on `gnu/stubs-soft.h`. ARM Linux
-  GNU and musl targets now keep their full triple.
+  GNU and musl targets now keep their full triple. ([#8] by
+  [@chojs23])
 - **clang++ targeting `*-windows-msvc`.** MSVC-style flags (`/EHsc`) were
   chosen by target environment, so the GNU-style clang++ driver read
   `/EHsc` as an input file. They are now chosen by compiler (`cl` and
-  `clang-cl` only).
+  `clang-cl` only). ([#11] by [@BenjaminHalko])
 
 Inherited from the engine bump:
 
@@ -370,3 +375,12 @@ stayed at 1.0.5. Bundles **ThorVG 1.0.5**.
 
 [0.2.0+thorvg-1.0.6]: https://github.com/goyox86/thorvg-rs/releases/tag/thorvg-sys-v0.2.0
 [0.1.0+thorvg-1.0.5]: https://github.com/goyox86/thorvg-rs/releases/tag/thorvg-sys-v0.1.0
+
+[#8]: https://github.com/goyox86/thorvg-rs/pull/8
+[#11]: https://github.com/goyox86/thorvg-rs/pull/11
+[#13]: https://github.com/goyox86/thorvg-rs/pull/13
+[#14]: https://github.com/goyox86/thorvg-rs/pull/14
+[#15]: https://github.com/goyox86/thorvg-rs/issues/15
+[thorvg/thorvg#4995]: https://github.com/thorvg/thorvg/pull/4995
+[@BenjaminHalko]: https://github.com/BenjaminHalko
+[@chojs23]: https://github.com/chojs23

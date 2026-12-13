@@ -115,7 +115,8 @@ matches on `Tvg_Type` or `Tvg_Colorspace` need the new variants.
   and **`Text::set_conic_gradient`**; read back through
   **`BorrowedGradient::Conic`** / **`BorrowedConicGradient`**.
   **`PaintType::ConicGradient`** reports the new kind (`PaintType` is
-  `#[non_exhaustive]`, so this is additive).
+  `#[non_exhaustive]`, so this is additive), as proposed in [#15] by
+  [@BenjaminHalko].
 - **`MotionBlur`** and **`Scene::add_motion_blur_effect`** — a centered
   linear motion blur scene effect, with the same construction styles as
   `DropShadow`.
@@ -147,7 +148,11 @@ All of these but `load_pixels_static` are marked experimental upstream.
   it; the `EngineOption` docs had claimed partial redraw was already on
   with `Default`, which was not true of the vendored build.
 - **`thorvg-sys` dependency `0.4.0` → `0.5.0`** (now bundles ThorVG
-  1.1.4).
+  1.1.4), as requested in [#15] by [@BenjaminHalko]. It also brings
+  NEON on aarch64 ([#14]), `THORVG_SRC` ([#13]) and a fix for clang++
+  targeting MSVC ([#11]) by [@BenjaminHalko], and a fix for ARM Linux
+  cross builds ([#8]) by [@chojs23]; see the
+  [`thorvg-sys` changelog](../thorvg-sys/CHANGELOG.md).
 - **`BorrowedGradient` is `#[non_exhaustive]`** and has a new `Conic`
   variant. Its docs had called the set of gradient kinds closed;
   ThorVG added one, and a later release may add more.
@@ -534,3 +539,11 @@ Initial release of the safe `thorvg` bindings.
 [0.2.0]: https://github.com/goyox86/thorvg-rs/releases/tag/thorvg-v0.2.0
 [0.1.2]: https://github.com/goyox86/thorvg-rs/releases/tag/thorvg-v0.1.2
 [0.1.0]: https://github.com/goyox86/thorvg-rs/releases/tag/thorvg-v0.1.0
+
+[#8]: https://github.com/goyox86/thorvg-rs/pull/8
+[#11]: https://github.com/goyox86/thorvg-rs/pull/11
+[#13]: https://github.com/goyox86/thorvg-rs/pull/13
+[#14]: https://github.com/goyox86/thorvg-rs/pull/14
+[#15]: https://github.com/goyox86/thorvg-rs/issues/15
+[@BenjaminHalko]: https://github.com/BenjaminHalko
+[@chojs23]: https://github.com/chojs23
