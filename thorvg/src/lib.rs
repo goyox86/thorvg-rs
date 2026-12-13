@@ -16,7 +16,7 @@
 //! To use in `no_std`, disable default features:
 //! ```toml
 //! [dependencies]
-//! thorvg = { version = "0.4", default-features = false }
+//! thorvg = { version = "0.7", default-features = false }
 //! ```
 //!
 //! **`no_std` panic policy:** the crate executes user-supplied closures
@@ -119,13 +119,13 @@ mod video;
 pub use accessor::{Accessor, BorrowedAccessor};
 pub use animation::Animation;
 pub use canvas::{
-    Canvas, EngineOption, GlCanvas, GlTarget, SwCanvas, WgCanvas, WgContext, WgContextTarget,
-    WgTarget, WgTargetType,
+    Canvas, EngineOption, GlCanvas, GlTarget, Region, SwCanvas, WgCanvas, WgContext,
+    WgContextTarget, WgTarget, WgTargetType,
 };
 pub use error::{Error, Result};
 pub use gradient::{
-    BorrowedGradient, BorrowedLinearGradient, BorrowedRadialGradient, ColorStop, FillSpread,
-    LinearGradient, RadialGradient,
+    BorrowedConicGradient, BorrowedGradient, BorrowedLinearGradient, BorrowedRadialGradient,
+    ColorStop, ConicGradient, FillSpread, LinearGradient, RadialGradient,
 };
 pub use lottie::{AudioInfo, LottieAnimation, Marker};
 pub use paint::{BlendMethod, BorrowedPaint, MaskMethod, Matrix, Paint, PaintType, Point};
@@ -133,7 +133,9 @@ pub use path::{Path, PathCommand, Segment, Segments};
 pub use picture::{FilterMethod, MimeType, Picture};
 pub use saver::Saver;
 pub use color::{ColorSpace, Rgb, Rgba};
-pub use scene::{BlurBorder, BlurDirection, DropShadow, GaussianBlur, Scene, Tint, Tritone};
+pub use scene::{
+    BlurBorder, BlurDirection, DropShadow, GaussianBlur, MotionBlur, Scene, Tint, Tritone,
+};
 pub use shape::{Circle, FillRule, PaintOrder, Rect, Shape, StrokeCap, StrokeJoin};
 pub use text::{GlyphMetrics, Text, TextMetrics, TextWrap};
 pub use video::Video;
@@ -338,6 +340,18 @@ impl Thorvg {
     /// the gradient.
     pub fn radial_gradient(&self) -> Result<RadialGradient<'_>> {
         RadialGradient::new()
+    }
+
+    /// Creates a new [`ConicGradient`] bound to this engine.
+    ///
+    /// *Experimental in `ThorVG` (since 1.1.3); the API may change.*
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::FailedAllocation`] if `ThorVG` cannot allocate
+    /// the gradient.
+    pub fn conic_gradient(&self) -> Result<ConicGradient<'_>> {
+        ConicGradient::new()
     }
 
     // ── Canvas factories ───────────────────────────────────────────

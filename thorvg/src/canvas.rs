@@ -3,6 +3,9 @@
 //!
 //! Wraps the [`ThorVG` C API](https://www.thorvg.org/c-native).
 
+use alloc::vec;
+use alloc::vec::Vec;
+
 use crate::color::ColorSpace;
 use crate::error::{Error, Result};
 use crate::paint::Paint;
@@ -20,38 +23,48 @@ mod sealed {
 
 /// Engine rendering option, selected per canvas at creation.
 ///
-/// Mirrors the C++ `EngineOption` enum.  The C header gives the values
-/// power-of-two literals (`NONE = 0`, `DEFAULT = 1 << 0`,
-/// `SMART_RENDER = 1 << 1`), but the engine compares the option by
-/// *exact value*, not as a bitmask — so the variants are mutually
-/// exclusive and are not meant to be combined.
+/// Mirrors the C++ `EngineOption` enum; a canvas takes one option.
 ///
 /// # Per-backend behaviour
 ///
-/// * [`SwCanvas`]: [`None`](Self::None) disables partial (dirty-region)
-///   redraw, which is otherwise enabled.  [`Default`](Self::Default)
-///   and [`SmartRender`](Self::SmartRender) both leave it enabled, so
-///   they are equivalent today.
-/// * [`GlCanvas`] / [`WgCanvas`]: the option is ignored entirely — the
-///   GPU renderers take it but do nothing with it.
+/// On [`SwCanvas`]:
+///
+/// | Option | Partial rendering | Anti-aliasing |
+/// |---|---|---|
+/// | [`Default`](Self::Default) | on | on |
+/// | [`SmartRender`](Self::SmartRender) | on | on |
+/// | [`None`](Self::None) | off | on |
+/// | [`Aliased`](Self::Aliased) | off | off |
+///
+/// With partial rendering on, [`draw(false)`](SwCanvas::draw) clears
+/// and repaints only the parts of the target that changed since the
+/// previous draw, so the target must still hold what that draw left in
+/// it. Use [`None`](Self::None) for a canvas whose target you also
+/// write to yourself, or on which `draw(false)` should clear nothing.
+/// [`draw(true)`](SwCanvas::draw) repaints the whole target with any
+/// option.
+///
+/// [`GlCanvas`] / [`WgCanvas`] ignore the option: the GPU renderers
+/// take it but do nothing with it.
 ///
 /// `Default::default()` is [`Default`](Self::Default).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum EngineOption {
-    /// Disable all optional behaviour.  On [`SwCanvas`] this turns off
-    /// partial (dirty-region) redraw.
+    /// Disables optional behaviour.  On [`SwCanvas`] this turns off
+    /// partial rendering, so [`draw(false)`](SwCanvas::draw) clears
+    /// nothing and draws over the target's current contents.
     None,
-    /// Default rendering mode.  Partial (dirty-region) redraw stays
-    /// enabled on [`SwCanvas`].
+    /// Default rendering mode: partial rendering and anti-aliasing on
+    /// [`SwCanvas`].
     #[default]
     Default,
     /// Requests partial (smart) rendering.  Identical to
-    /// [`Default`](Self::Default) on [`SwCanvas`] today (partial redraw
-    /// is already on there) and ignored on the GPU backends.
+    /// [`Default`](Self::Default) on [`SwCanvas`].
     SmartRender,
     /// Disables anti-aliased rendering.  Re-introduced upstream in
-    /// `ThorVG` 1.0.6 (it had been dropped in 1.0.5).
+    /// `ThorVG` 1.0.6 (it had been dropped in 1.0.5).  On
+    /// [`SwCanvas`] this also turns off partial rendering.
     ///
     /// *Experimental:* upstream marks this option experimental, so its
     /// behaviour may change in a future `ThorVG` release.
@@ -94,6 +107,40 @@ impl EngineOption {
 /// The trait is sealed via `sealed::Sealed` — only the canvas types
 /// defined in this crate can implement it.  Adding a new canvas
 /// backend is the engine's responsibility, not the user's.
+/// An axis-aligned pixel rectangle on a canvas target, as reported by
+/// [`SwCanvas::dirty_regions`].
+///
+/// The minimum edges are inclusive and the maximum edges exclusive, so
+/// a region covering a whole `w × h` target is
+/// `Region { x_min: 0, y_min: 0, x_max: w, y_max: h }`.
+///
+/// *Experimental in `ThorVG` (since 1.1.3); the API may change.*
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Region {
+    /// Left edge (inclusive).
+    pub x_min: i32,
+    /// Top edge (inclusive).
+    pub y_min: i32,
+    /// Right edge (exclusive).
+    pub x_max: i32,
+    /// Bottom edge (exclusive).
+    pub y_max: i32,
+}
+
+impl Region {
+    /// Returns the width, `x_max - x_min`.
+    #[must_use]
+    pub const fn width(&self) -> i32 {
+        self.x_max - self.x_min
+    }
+
+    /// Returns the height, `y_max - y_min`.
+    #[must_use]
+    pub const fn height(&self) -> i32 {
+        self.y_max - self.y_min
+    }
+}
+
 pub trait Canvas: sealed::Sealed {
     /// Adds a paint object to the canvas for rendering, appending it
     /// after any previously added paints.
@@ -187,6 +234,19 @@ pub trait Canvas: sealed::Sealed {
     /// [`add`](Self::add), `remove`, [`update`](Self::update), or
     /// [`draw`](Self::draw).
     fn set_viewport(&mut self, x: i32, y: i32, w: i32, h: i32) -> Result<()>;
+
+    /// Returns the regions of the target that the current
+    /// [`draw`](Self::draw) is repainting.
+    ///
+    /// See [`SwCanvas::dirty_regions`] for details.
+    ///
+    /// *Experimental in `ThorVG` (since 1.1.3); the API may change.*
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InsufficientCondition`] unless called after
+    /// [`draw`](Self::draw) and before [`sync`](Self::sync).
+    fn dirty_regions(&self) -> Result<Vec<Region>>;
 
     /// Updates, draws (clearing the buffer), and syncs in one call.
     ///
@@ -330,12 +390,28 @@ macro_rules! impl_canvas {
 
             /// Renders all paint objects on the canvas.
             ///
-            /// If `clear` is `true`, the target buffer is zeroed before
-            /// drawing; pass `false` to skip the clear when the canvas
-            /// will be fully covered by opaque content. Rendering may
-            /// run asynchronously, so call [`sync`](Self::sync)
-            /// afterwards to guarantee completion before reading the
-            /// target.
+            /// With `clear` set, the whole target is cleared to
+            /// transparent and everything is repainted. Without it, what
+            /// happens depends on the canvas's [`EngineOption`]:
+            ///
+            /// * With partial rendering ([`EngineOption::Default`] or
+            ///   [`EngineOption::SmartRender`] on a [`SwCanvas`]), only
+            ///   the parts of the target that changed since the
+            ///   previous draw are cleared to transparent and
+            ///   repainted; [`dirty_regions`](Self::dirty_regions)
+            ///   lists them. The rest of the target is left as it is,
+            ///   so it must still hold what the previous draw left
+            ///   there: don't write to it yourself between draws, for
+            ///   instance to paint a background or convert pixels in
+            ///   place. The first draw after
+            ///   [`set_target`](Self::set_target) paints everything
+            ///   without clearing.
+            /// * Otherwise nothing is cleared, and the paints are drawn
+            ///   over the target's current contents.
+            ///
+            /// Rendering may run asynchronously, so call
+            /// [`sync`](Self::sync) afterwards to guarantee completion
+            /// before reading the target.
             ///
             /// # Errors
             ///
@@ -361,6 +437,50 @@ macro_rules! impl_canvas {
             /// failure.
             pub fn sync(&mut self) -> Result<()> {
                 Error::from_raw(unsafe { sys::tvg_canvas_sync(self.raw) })
+            }
+
+            /// Returns the regions of the target that the current
+            /// [`draw`](Self::draw) is repainting.
+            ///
+            /// Call it after [`draw`](Self::draw) and before
+            /// [`sync`](Self::sync), for example to copy only the
+            /// changed parts of the target to the screen. Partial
+            /// rendering needs a [`SwCanvas`] created with
+            /// [`EngineOption::Default`] or
+            /// [`EngineOption::SmartRender`], drawing with
+            /// [`draw(false)`](Self::draw). Otherwise (after
+            /// `draw(true)`, on the first draw after setting a target,
+            /// with the other options, or on a GPU canvas) a single
+            /// region covering the whole target is returned. The list
+            /// is empty when nothing changed.
+            ///
+            /// *Experimental in `ThorVG` (since 1.1.3); the API may
+            /// change.*
+            ///
+            /// # Errors
+            ///
+            /// Returns [`Error::InsufficientCondition`] unless called
+            /// after [`draw`](Self::draw) and before
+            /// [`sync`](Self::sync).
+            pub fn dirty_regions(&self) -> Result<Vec<Region>> {
+                let cnt = unsafe { sys::tvg_canvas_get_dirty_regions_cnt(self.raw) };
+                // The count is 0 both outside the draw..sync window and
+                // when nothing is dirty. Always pass room for at least
+                // one region so the call below tells the two apart: it
+                // fails only in the first case.
+                let mut raw = vec![
+                    sys::Tvg_Region { xMin: 0, yMin: 0, xMax: 0, yMax: 0 };
+                    (cnt as usize).max(1)
+                ];
+                #[allow(clippy::cast_possible_truncation)]
+                Error::from_raw(unsafe {
+                    sys::tvg_canvas_get_dirty_regions(self.raw, raw.as_mut_ptr(), raw.len() as u32)
+                })?;
+                raw.truncate(cnt as usize);
+                Ok(raw
+                    .into_iter()
+                    .map(|r| Region { x_min: r.xMin, y_min: r.yMin, x_max: r.xMax, y_max: r.yMax })
+                    .collect())
             }
 
             /// Sets the drawing viewport (clipping region).
@@ -431,6 +551,9 @@ macro_rules! impl_canvas {
             fn set_viewport(&mut self, x: i32, y: i32, w: i32, h: i32) -> Result<()> {
                 $ty::set_viewport(self, x, y, w, h)
             }
+            fn dirty_regions(&self) -> Result<Vec<Region>> {
+                $ty::dirty_regions(self)
+            }
             fn render(&mut self) -> Result<()> {
                 $ty::render(self)
             }
@@ -486,7 +609,9 @@ impl SwCanvas<'_> {
     /// The canvas must be in a synced state; if a previous
     /// [`draw`](Self::draw) is still in flight, call [`sync`](Self::sync)
     /// first. Resetting the target also resets the viewport to the new
-    /// target size.
+    /// target size, and makes the next [`draw`](Self::draw) paint the
+    /// whole target, as partial rendering cannot assume anything about
+    /// the new buffer's contents.
     ///
     /// # Safety
     /// The caller must ensure that `buffer` remains valid and is not moved,
@@ -826,8 +951,10 @@ pub struct WgContextTarget {
     pub width: u32,
     /// Target height in pixels.
     pub height: u32,
-    /// Pixel format.  thorvg currently accepts [`ColorSpace::ABGR8888`]
-    /// and [`ColorSpace::ABGR8888S`].
+    /// Pixel format.  thorvg currently accepts [`ColorSpace::ABGR8888`],
+    /// [`ColorSpace::ABGR8888S`], and [`ColorSpace::XBGR8888`] (opaque
+    /// composition that ignores output alpha; needs
+    /// [`WgTargetType::Surface`]).
     pub colorspace: ColorSpace,
     /// Whether [`target`](Self::target) is a surface or texture.
     pub target_type: WgTargetType,
@@ -879,8 +1006,10 @@ pub struct WgTarget {
     pub width: u32,
     /// Target height in pixels.
     pub height: u32,
-    /// Pixel format.  thorvg currently accepts [`ColorSpace::ABGR8888`]
-    /// and [`ColorSpace::ABGR8888S`].
+    /// Pixel format.  thorvg currently accepts [`ColorSpace::ABGR8888`],
+    /// [`ColorSpace::ABGR8888S`], and [`ColorSpace::XBGR8888`] (opaque
+    /// composition that ignores output alpha; needs
+    /// [`WgTargetType::Surface`]).
     pub colorspace: ColorSpace,
     /// Whether [`target`](Self::target) is a surface or texture.
     pub target_type: WgTargetType,

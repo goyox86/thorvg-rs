@@ -66,14 +66,14 @@ canvas.sync().unwrap();
 
 ```toml
 [dependencies]
-thorvg = "0.6"
+thorvg = "0.7"
 ```
 
 ### Embedded / `no_std` (pick only what you need)
 
 ```toml
 [dependencies]
-thorvg = { version = "0.6", default-features = false, features = ["vendored", "lottie", "svg"] }
+thorvg = { version = "0.7", default-features = false, features = ["vendored", "lottie", "svg"] }
 ```
 
 This gives you Lottie + SVG playback with no threads, no JerryScript,
@@ -110,21 +110,22 @@ build pipeline, runtime stubs, and how to override them.
 
 ## API Coverage
 
-181 of the 185 ThorVG C API functions are wrapped (~98%).  Unwrapped:
+189 of the 193 ThorVG C API functions are wrapped (~98%).  Unwrapped:
 the four `tvg_paint_ref` / `tvg_paint_unref` / `tvg_paint_get_ref` /
 `tvg_paint_get_parent` refcount-and-parent helpers (ownership is
 already modelled in the Rust types).
 
-- **Canvas** — `SwCanvas` (software, fully wired).  `GlCanvas` and
-  `WgCanvas` type wrappers exist for API parity, but the vendored
-  build strips the GPU engine — they are not yet runtime-usable
+- **Canvas** — `SwCanvas` (software, fully wired), partial
+  rendering with dirty-region queries.  `GlCanvas` and `WgCanvas` type wrappers exist for API
+  parity, but the vendored build strips the GPU engine — they are not
+  yet runtime-usable
 - **Paint** — opacity, visibility, transforms, clipping, masking, blending, hit-testing, user-data tags
 - **Shape** — paths, rectangles, circles, fill, stroke, gradients, trim path
-- **Gradient** — linear, radial, color stops, spread, transforms
-- **Picture** — load SVG / PNG / Lottie / raw from file or memory
-  (JPG and WebP loaders exist in the upstream tree but are not
+- **Gradient** — linear, radial, conic, color stops, spread, transforms
+- **Picture** — load SVG / PNG / Lottie / raw (including opaque `XRGB` / `XBGR`) from file or memory
+  (JPG, WebP and GIF loaders exist in the upstream tree but are not
   compiled by `thorvg-sys`)
-- **Scene** — grouping, effects (blur, drop shadow, fill, tint, tritone)
+- **Scene** — grouping, effects (blur, motion blur, drop shadow, fill, tint, tritone)
 - **Text** — font loading, styling, wrapping, metrics, outline
 - **Animation** — frame control, segments, duration
 - **LottieAnimation** — slots, markers, tweening (static and dynamic), expressions, quality, audio resolver, master volume

@@ -617,6 +617,9 @@ fn test_gradient_type_roundtrip() {
 
     let radial = engine.radial_gradient().unwrap();
     assert_eq!(radial.gradient_type().unwrap(), PaintType::RadialGradient);
+
+    let conic = engine.conic_gradient().unwrap();
+    assert_eq!(conic.gradient_type().unwrap(), PaintType::ConicGradient);
 }
 
 // ── Gradient Properties ────────────────────────────────────────────
@@ -646,6 +649,129 @@ fn test_radial_gradient_roundtrip() {
     assert!((fx - 10.0).abs() < f32::EPSILON);
     assert!((fy - 20.0).abs() < f32::EPSILON);
     assert!((fr - 5.0).abs() < f32::EPSILON);
+}
+
+#[test]
+fn test_conic_gradient_roundtrip() {
+    let engine = Thorvg::init(0).unwrap();
+    let mut grad = engine.conic_gradient().unwrap();
+    // Fresh gradient: center at the origin, starting at 3 o'clock.
+    assert_eq!(grad.conic().unwrap(), (0.0, 0.0, 0.0));
+    grad.set_conic(100.0, 120.0, 45.0).unwrap();
+    let (cx, cy, angle) = grad.conic().unwrap();
+    assert!((cx - 100.0).abs() < f32::EPSILON);
+    assert!((cy - 120.0).abs() < f32::EPSILON);
+    assert!((angle - 45.0).abs() < f32::EPSILON);
+}
+
+#[test]
+fn test_conic_gradient_duplicate() {
+    let engine = Thorvg::init(0).unwrap();
+    let mut grad = engine.conic_gradient().unwrap();
+    grad.set_conic(10.0, 20.0, 90.0).unwrap();
+    grad.set_color_stops(&[
+        ColorStop::new(0.0, Rgba::new(255, 0, 0, 255)),
+        ColorStop::new(1.0, Rgba::new(0, 0, 255, 255)),
+    ])
+    .unwrap();
+
+    let dup = grad.duplicate().unwrap();
+    assert_eq!(dup.gradient_type().unwrap(), PaintType::ConicGradient);
+    assert_eq!(dup.conic().unwrap(), (10.0, 20.0, 90.0));
+    assert_eq!(dup.color_stops().unwrap(), grad.color_stops().unwrap());
+}
+
+#[test]
+fn test_shape_conic_gradient_borrowed_view() {
+    let engine = Thorvg::init(0).unwrap();
+    let mut shape = engine.shape().unwrap();
+    assert!(shape.gradient().unwrap().is_none());
+
+    let stops = [
+        ColorStop::new(0.0, Rgba::new(255, 0, 0, 255)),
+        ColorStop::new(1.0, Rgba::new(0, 0, 255, 255)),
+    ];
+    let mut fill = engine.conic_gradient().unwrap();
+    fill.set_conic(50.0, 60.0, 30.0).unwrap();
+    fill.set_color_stops(&stops).unwrap();
+    shape.set_conic_gradient(fill).unwrap();
+
+    let mut stroke = engine.conic_gradient().unwrap();
+    stroke.set_conic(5.0, 6.0, 270.0).unwrap();
+    shape.set_stroke_conic_gradient(stroke).unwrap();
+
+    match shape.gradient().unwrap() {
+        Some(BorrowedGradient::Conic(g)) => {
+            assert_eq!(g.conic().unwrap(), (50.0, 60.0, 30.0));
+            assert_eq!(g.color_stops().unwrap(), stops);
+        }
+        other => panic!("expected a conic fill gradient, got {other:?}"),
+    }
+    match shape.stroke_gradient().unwrap() {
+        Some(BorrowedGradient::Conic(g)) => {
+            assert_eq!(g.conic().unwrap(), (5.0, 6.0, 270.0));
+        }
+        other => panic!("expected a conic stroke gradient, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_conic_gradient_renders_clockwise_from_angle() {
+    // Red at offset 0 fading to blue at offset 1 over one clockwise
+    // turn. A point a quarter turn past the start is mostly red; a
+    // point three quarters past it is mostly blue. Sampling away from
+    // the seam (where 1.0 meets 0.0) keeps the check robust to
+    // anti-aliasing.
+    fn render(angle: f32) -> Vec<u32> {
+        let engine = Thorvg::init(0).unwrap();
+        let mut canvas = engine.sw_canvas(EngineOption::Default).unwrap();
+        let mut buffer = vec![0u32; 64 * 64];
+        unsafe { canvas.set_target(&mut buffer, 64, 64, 64, ColorSpace::ABGR8888) }.unwrap();
+
+        let mut grad = engine.conic_gradient().unwrap();
+        grad.set_conic(32.0, 32.0, angle).unwrap();
+        grad.set_color_stops(&[
+            ColorStop::new(0.0, Rgba::new(255, 0, 0, 255)),
+            ColorStop::new(1.0, Rgba::new(0, 0, 255, 255)),
+        ])
+        .unwrap();
+        let mut shape = engine.shape().unwrap();
+        shape.append_rect(Rect::new(0.0, 0.0, 64.0, 64.0)).unwrap();
+        shape.set_conic_gradient(grad).unwrap();
+        canvas.add(shape).unwrap();
+        canvas.draw(true).unwrap();
+        canvas.sync().unwrap();
+        drop(canvas);
+        buffer
+    }
+    // ABGR8888: red in the low byte, blue in bits 16..24.
+    let rb = |buf: &[u32], x: usize, y: usize| {
+        let px = buf[y * 64 + x];
+        (px & 0xff, (px >> 16) & 0xff)
+    };
+
+    // Start at 3 o'clock: clockwise (y down) reaches 6 o'clock first.
+    let buf = render(0.0);
+    let (r, b) = rb(&buf, 32, 56); // 6 o'clock, offset 0.25
+    assert!(r > b, "6 o'clock should be mostly red: r={r} b={b}");
+    let (r, b) = rb(&buf, 32, 8); // 12 o'clock, offset 0.75
+    assert!(b > r, "12 o'clock should be mostly blue: r={r} b={b}");
+
+    // Start at 6 o'clock: 9 o'clock is a quarter turn in.
+    let buf = render(90.0);
+    let (r, b) = rb(&buf, 8, 32); // 9 o'clock, offset 0.25
+    assert!(r > b, "9 o'clock should be mostly red: r={r} b={b}");
+    let (r, b) = rb(&buf, 56, 32); // 3 o'clock, offset 0.75
+    assert!(b > r, "3 o'clock should be mostly blue: r={r} b={b}");
+}
+
+#[test]
+fn test_text_conic_gradient() {
+    let engine = Thorvg::init(0).unwrap();
+    let mut text = engine.text().unwrap();
+    let mut grad = engine.conic_gradient().unwrap();
+    grad.set_conic(0.0, 0.0, 0.0).unwrap();
+    text.set_conic_gradient(grad).unwrap();
 }
 
 #[test]
@@ -833,6 +959,26 @@ fn test_glyph_metrics_iter_walks_every_glyph_with_byte_ranges() {
     // The single-glyph API agrees with the first iterator item.
     let first = text.glyph_metrics("A").unwrap();
     assert_eq!(first.advance, items[0].0.advance);
+}
+
+#[test]
+fn test_text_glyph_count() {
+    static FONT: &[u8] =
+        include_bytes!("../../thorvg-sys/thorvg/test/resources/PublicSans-Regular.ttf");
+    let engine = Thorvg::init(0).unwrap();
+    engine
+        .load_font_data_static("PublicSans", FONT, None)
+        .unwrap();
+
+    let mut text = engine.text().unwrap();
+    text.set_text("Aé 1\nb").unwrap();
+    assert_eq!(text.glyph_count(), 0, "no font, no layout");
+
+    text.set_font("PublicSans").unwrap();
+    text.set_size(24.0).unwrap();
+    // Five displayed scalars (`A`, `é`, space, `1`, `b`); the line
+    // break is not a glyph.
+    assert_eq!(text.glyph_count(), 5);
 }
 
 #[test]
@@ -1090,6 +1236,143 @@ fn test_asset_resolver_invoked_during_lottie_render() {
         seen.iter().any(|s| s.ends_with("logo.png")),
         "resolver should have seen the image asset path, got: {seen:?}"
     );
+}
+
+#[test]
+fn test_asset_resolver_kept_when_change_refused_after_load() {
+    // Once a picture is loaded, ThorVG refuses to replace or clear its
+    // resolver and keeps calling the one it has: the Lottie builder
+    // resolves the image asset lazily, on `set_frame`. The original
+    // closure must therefore stay alive, and it must be the one called.
+    use alloc::sync::Arc;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    let engine = Thorvg::init(0).unwrap();
+    let mut lottie = engine.lottie_animation().unwrap();
+    let original = Arc::new(AtomicUsize::new(0));
+    let replacement = Arc::new(AtomicUsize::new(0));
+
+    let counter = Arc::clone(&original);
+    lottie
+        .picture_mut()
+        .set_asset_resolver(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            None
+        })
+        .unwrap();
+    lottie.load_data(LOTTIE_RESOLVER_JSON).unwrap();
+
+    let counter = Arc::clone(&replacement);
+    let r = lottie.picture_mut().set_asset_resolver(move |_| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        None
+    });
+    assert_eq!(r, Err(Error::InsufficientCondition));
+    assert_eq!(
+        lottie.picture_mut().clear_asset_resolver(),
+        Err(Error::InsufficientCondition)
+    );
+
+    let total = lottie.total_frame().unwrap();
+    let _ = lottie.set_frame(total * 0.5);
+    assert!(original.load(Ordering::SeqCst) >= 1);
+    assert_eq!(replacement.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn test_asset_resolver_freed_only_when_thorvg_lets_go() {
+    // The closure holds `token`, so the strong count shows whether the
+    // closure is still alive.
+    use alloc::sync::Arc;
+
+    let engine = Thorvg::init(0).unwrap();
+    let token = Arc::new(());
+    let with_resolver = |loaded: bool| {
+        let t = Arc::clone(&token);
+        let mut pic = engine.picture().unwrap();
+        pic.set_asset_resolver(move |_| {
+            let _ = &t;
+            None
+        })
+        .unwrap();
+        if loaded {
+            pic.load_data(LOTTIE_RESOLVER_JSON, MimeType::Lottie, None).unwrap();
+        }
+        pic
+    };
+
+    // Handed to a scene before loading: thorvg detaches the resolver,
+    // so the closure is freed.
+    let mut scene = engine.scene().unwrap();
+    scene.add(with_resolver(false)).unwrap();
+    assert_eq!(Arc::strong_count(&token), 1);
+
+    // Handed to a scene after loading: thorvg keeps the resolver, so
+    // the closure must stay alive.
+    scene.add(with_resolver(true)).unwrap();
+    assert_eq!(Arc::strong_count(&token), 2);
+
+    // Dropping a loaded, owned picture destroys it first, then frees
+    // the closure.
+    drop(with_resolver(true));
+    assert_eq!(Arc::strong_count(&token), 2);
+
+    // An animation frees its picture's closure once it has deleted the
+    // picture.
+    let mut lottie = engine.lottie_animation().unwrap();
+    let t = Arc::clone(&token);
+    lottie
+        .picture_mut()
+        .set_asset_resolver(move |_| {
+            let _ = &t;
+            None
+        })
+        .unwrap();
+    lottie.load_data(LOTTIE_RESOLVER_JSON).unwrap();
+    assert_eq!(Arc::strong_count(&token), 3);
+    drop(lottie);
+    assert_eq!(Arc::strong_count(&token), 2);
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn test_asset_resolver_order() {
+    // The fixture's image is `image/logo.png` under the resource path.
+    // With the file in place, ThorVG resolves it itself, so the default
+    // resolver is never asked while an overriding one is asked first.
+    use alloc::sync::Arc;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = std::env::temp_dir().join(format!("thorvg-rs-resolver-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("image")).unwrap();
+    std::fs::write(dir.join("image/logo.png"), include_bytes!("assets/logo.png")).unwrap();
+    let rpath = dir.to_str().unwrap();
+
+    let engine = Thorvg::init(0).unwrap();
+    let mut calls = [0, 0];
+    for (overriding, calls) in [false, true].into_iter().zip(&mut calls) {
+        let mut lottie = engine.lottie_animation().unwrap();
+        let counter = Arc::new(AtomicUsize::new(0));
+        let c = Arc::clone(&counter);
+        let resolver = move |_: &str| {
+            c.fetch_add(1, Ordering::SeqCst);
+            None
+        };
+        let pic = lottie.picture_mut();
+        if overriding {
+            pic.set_overriding_asset_resolver(resolver).unwrap();
+        } else {
+            pic.set_asset_resolver(resolver).unwrap();
+        }
+        pic.load_data(LOTTIE_RESOLVER_JSON, MimeType::Lottie, Some(rpath)).unwrap();
+        let total = lottie.total_frame().unwrap();
+        let _ = lottie.set_frame(total * 0.5);
+        *calls = counter.load(Ordering::SeqCst);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    assert_eq!(calls[0], 0, "default resolver: ThorVG found the file itself");
+    assert!(calls[1] >= 1, "overriding resolver: asked before ThorVG");
 }
 
 #[test]
@@ -1411,6 +1694,312 @@ fn test_full_pipeline_scene_with_effects() {
     canvas.sync().unwrap();
 
     assert!(buffer.iter().any(|&px| px != 0));
+}
+
+#[test]
+fn test_motion_blur_params_builder() {
+    assert_eq!(MotionBlur::default(), MotionBlur::new());
+    let mb = MotionBlur::new().distance(12.0).angle(45.0).quality(80);
+    assert_eq!(
+        mb,
+        MotionBlur {
+            distance: 12.0,
+            angle: 45.0,
+            quality: 80,
+        }
+    );
+}
+
+#[test]
+fn test_scene_motion_blur_spreads_along_angle() {
+    // A full-height red bar at x = 24..40. A horizontal motion blur
+    // of length 16 smears it 8 px to each side, so x = 20 picks up
+    // color; a vertical blur leaves that column empty.
+    fn render(blur: Option<MotionBlur>) -> Vec<u32> {
+        let engine = Thorvg::init(0).unwrap();
+        let mut canvas = engine.sw_canvas(EngineOption::Default).unwrap();
+        let mut buffer = vec![0u32; 64 * 32];
+        unsafe { canvas.set_target(&mut buffer, 64, 64, 32, ColorSpace::ABGR8888) }.unwrap();
+        let mut scene = engine.scene().unwrap();
+        let mut bar = engine.shape().unwrap();
+        bar.append_rect(Rect::new(24.0, 0.0, 16.0, 32.0)).unwrap();
+        bar.set_fill_color(Rgba::new(255, 0, 0, 255)).unwrap();
+        scene.add(bar).unwrap();
+        if let Some(blur) = blur {
+            scene.add_motion_blur_effect(blur).unwrap();
+        }
+        canvas.add(scene).unwrap();
+        canvas.draw(true).unwrap();
+        canvas.sync().unwrap();
+        drop(canvas);
+        buffer
+    }
+    let at = |buf: &[u32]| buf[16 * 64 + 20];
+
+    assert_eq!(at(&render(None)), 0);
+    let horizontal = MotionBlur::new().distance(16.0).angle(0.0).quality(100);
+    assert_ne!(at(&render(Some(horizontal))), 0);
+    let vertical = MotionBlur::new().distance(16.0).angle(90.0).quality(100);
+    assert_eq!(at(&render(Some(vertical))), 0);
+}
+
+// ── Dirty regions ──────────────────────────────────────────────────
+
+#[test]
+fn test_canvas_dirty_regions_lifecycle() {
+    let engine = Thorvg::init(0).unwrap();
+    for option in [EngineOption::SmartRender, EngineOption::None] {
+        let mut canvas = engine.sw_canvas(option).unwrap();
+        // No target, no draw: outside the draw..sync window.
+        assert_eq!(canvas.dirty_regions(), Err(Error::InsufficientCondition));
+
+        let mut buffer = vec![0u32; 80 * 60];
+        unsafe { canvas.set_target(&mut buffer, 80, 80, 60, ColorSpace::ABGR8888) }.unwrap();
+        let mut shape = engine.shape().unwrap();
+        shape.append_rect(Rect::new(5.0, 7.0, 10.0, 12.0)).unwrap();
+        shape.set_fill_color(Rgba::new(255, 0, 0, 255)).unwrap();
+        canvas.add(shape).unwrap();
+
+        canvas.update().unwrap();
+        assert_eq!(canvas.dirty_regions(), Err(Error::InsufficientCondition));
+        canvas.draw(true).unwrap();
+        // The first draw after setting a target repaints everything.
+        let full = Region { x_min: 0, y_min: 0, x_max: 80, y_max: 60 };
+        assert_eq!(canvas.dirty_regions().unwrap(), [full]);
+        assert_eq!((full.width(), full.height()), (80, 60));
+        // Reachable through the trait as well.
+        assert_eq!(Canvas::dirty_regions(&canvas).unwrap(), [full]);
+        canvas.sync().unwrap();
+        assert_eq!(canvas.dirty_regions(), Err(Error::InsufficientCondition));
+    }
+}
+
+#[test]
+fn test_partial_rendering_redraws_only_what_changed() {
+    // A red square moves 16px right between two draws while a blue one
+    // stays put, over a green background painted into the target
+    // directly. A third draw follows with nothing changed.
+    const GREEN: u32 = 0xff00_ff00;
+    const RED: u32 = 0xff00_00ff;
+    const BLUE: u32 = 0xffff_0000;
+    struct Run {
+        second: Vec<Region>,
+        third: Vec<Region>,
+        px: Vec<u32>,
+    }
+    fn run(option: EngineOption, clear: bool) -> Run {
+        let engine = Thorvg::init(0).unwrap();
+        let mut canvas = engine.sw_canvas(option).unwrap();
+        let mut buffer = vec![GREEN; 64 * 64];
+        unsafe { canvas.set_target(&mut buffer, 64, 64, 64, ColorSpace::ABGR8888) }.unwrap();
+        let mut fixed = engine.shape().unwrap();
+        fixed.append_rect(Rect::new(48.0, 48.0, 8.0, 8.0)).unwrap();
+        fixed.set_fill_color(Rgba::new(0, 0, 255, 255)).unwrap();
+        canvas.add(fixed).unwrap();
+        let mut mover = engine.shape().unwrap();
+        mover.append_rect(Rect::new(0.0, 0.0, 8.0, 8.0)).unwrap();
+        mover.set_fill_color(Rgba::new(255, 0, 0, 255)).unwrap();
+        let mover_raw = mover.raw();
+        canvas.add(mover).unwrap();
+
+        canvas.draw(clear).unwrap();
+        canvas.sync().unwrap();
+        // SAFETY: the canvas owns the shape and keeps it alive.
+        unsafe { thorvg_sys::tvg_paint_translate(mover_raw, 16.0, 0.0) };
+        canvas.update().unwrap();
+        canvas.draw(clear).unwrap();
+        let mut second = canvas.dirty_regions().unwrap();
+        second.sort_by_key(|r| (r.x_min, r.y_min));
+        canvas.sync().unwrap();
+        canvas.update().unwrap();
+        canvas.draw(clear).unwrap();
+        let third = canvas.dirty_regions().unwrap();
+        canvas.sync().unwrap();
+        drop(canvas);
+        Run { second, third, px: buffer }
+    }
+    let at = |px: &[u32], x: usize, y: usize| px[y * 64 + x];
+    let full = Region { x_min: 0, y_min: 0, x_max: 64, y_max: 64 };
+
+    // Partial rendering: only the old and new squares are cleared and
+    // repainted. The old square's area is cleared to transparent, so the
+    // background there is lost; everything else is left untouched.
+    for option in [EngineOption::Default, EngineOption::SmartRender] {
+        let r = run(option, false);
+        let old = Region { x_min: 0, y_min: 0, x_max: 8, y_max: 8 };
+        let new = Region { x_min: 16, y_min: 0, x_max: 24, y_max: 8 };
+        assert_eq!(r.second, [old, new], "{option:?}");
+        assert!(r.third.is_empty(), "{option:?}: nothing changed, got {:?}", r.third);
+        assert_eq!(at(&r.px, 2, 2), 0, "{option:?}: old square cleared");
+        assert_eq!(at(&r.px, 18, 2), RED, "{option:?}");
+        assert_eq!(at(&r.px, 50, 50), BLUE, "{option:?}");
+        assert_eq!(at(&r.px, 30, 40), GREEN, "{option:?}: background kept");
+    }
+
+    // `draw(true)` repaints the whole target every time.
+    let r = run(EngineOption::Default, true);
+    assert_eq!(r.second, [full]);
+    assert_eq!(r.third, [full]);
+    assert_eq!(at(&r.px, 2, 2), 0);
+    assert_eq!(at(&r.px, 30, 40), 0, "whole target cleared");
+    assert_eq!(at(&r.px, 18, 2), RED);
+
+    // Without partial rendering `draw(false)` clears nothing: the moved
+    // square leaves a trail over the background.
+    for option in [EngineOption::None, EngineOption::Aliased] {
+        let r = run(option, false);
+        assert_eq!(r.second, [full], "{option:?}");
+        assert_eq!(r.third, [full], "{option:?}");
+        assert_eq!(at(&r.px, 2, 2), RED, "{option:?}: trail");
+        assert_eq!(at(&r.px, 18, 2), RED, "{option:?}");
+        assert_eq!(at(&r.px, 30, 40), GREEN, "{option:?}");
+    }
+}
+
+// ── Opaque color spaces ────────────────────────────────────────────
+
+#[test]
+fn test_load_raw_opaque_colorspaces() {
+    // An X…8888 image overwrites the pixels it fully covers instead of
+    // blending onto them, and its top byte is not treated as alpha.
+    // Draw over an opaque green background without clearing it.
+    fn render(pixel: u32, cs: ColorSpace) -> u32 {
+        const OPAQUE_GREEN_ABGR: u32 = 0xff00_ff00;
+        let engine = Thorvg::init(0).unwrap();
+        let mut canvas = engine.sw_canvas(EngineOption::Default).unwrap();
+        let mut buffer = vec![OPAQUE_GREEN_ABGR; 4 * 4];
+        unsafe { canvas.set_target(&mut buffer, 4, 4, 4, ColorSpace::ABGR8888) }.unwrap();
+        let mut picture = engine.picture().unwrap();
+        picture.load_raw(&[pixel; 4 * 4], 4, 4, cs).unwrap();
+        canvas.add(picture).unwrap();
+        canvas.draw(false).unwrap();
+        canvas.sync().unwrap();
+        drop(canvas);
+        buffer[5]
+    }
+
+    // Red with a zero top byte: copied as-is (XRGB is reordered to the
+    // target's ABGR layout first).
+    assert_eq!(render(0x0000_00ff, ColorSpace::XBGR8888), 0x0000_00ff);
+    assert_eq!(render(0x00ff_0000, ColorSpace::XRGB8888), 0x0000_00ff);
+    // The same bytes as ABGR8888 blend onto the green instead.
+    assert_ne!(render(0x0000_00ff, ColorSpace::ABGR8888), 0x0000_00ff);
+}
+
+#[test]
+fn test_load_data_static_requires_nul_terminator() {
+    let engine = Thorvg::init(0).unwrap();
+    let svg: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="4"/>"#;
+
+    let mut pic = engine.picture().unwrap();
+    let unterminated = svg.to_vec().leak();
+    assert_eq!(
+        pic.load_data_static(unterminated, MimeType::Svg, None),
+        Err(Error::InvalidArguments)
+    );
+    assert_eq!(
+        pic.load_data_static(alloc::vec::Vec::new().leak(), MimeType::Svg, None),
+        Err(Error::InvalidArguments)
+    );
+
+    let mut terminated = svg.to_vec();
+    terminated.push(0);
+    pic.load_data_static(terminated.leak(), MimeType::Svg, None).unwrap();
+    assert_eq!(pic.size().unwrap(), (8.0, 4.0));
+}
+
+#[test]
+fn test_load_data_static_lottie_parses_in_place() {
+    // The Lottie loader parses a borrowed buffer in place: the reason
+    // `load_data_static` takes `&'static mut`.
+    const LOTTIE: &[u8] = include_bytes!("../../thorvg-sys/thorvg/test/resources/test.lot");
+    let engine = Thorvg::init(0).unwrap();
+    let mut buf = LOTTIE.to_vec();
+    buf.push(0);
+    let buf: &'static mut [u8] = buf.leak();
+    let (ptr, len) = (buf.as_ptr(), buf.len());
+
+    let mut pic = engine.picture().unwrap();
+    pic.load_data_static(buf, MimeType::Lottie, None).unwrap();
+    let (w, h) = pic.size().unwrap();
+    assert!(w > 0.0 && h > 0.0);
+    // SAFETY: the leaked buffer is never freed, and thorvg is not
+    // running while it is read here.
+    let after = unsafe { core::slice::from_raw_parts(ptr, len) };
+    assert_ne!(&after[..len - 1], LOTTIE);
+}
+
+#[test]
+fn test_load_raw_static_converts_in_place() {
+    // A straight-alpha buffer is premultiplied in place when drawn:
+    // the reason `load_raw_static` takes `&'static mut`.
+    let engine = Thorvg::init(0).unwrap();
+    let mut canvas = engine.sw_canvas(EngineOption::Default).unwrap();
+    let mut target = vec![0u32; 16];
+    unsafe { canvas.set_target(&mut target, 4, 4, 4, ColorSpace::ABGR8888) }.unwrap();
+
+    let pixels: &'static mut [u32] = vec![0x8000_00ffu32; 16].leak();
+    let ptr = pixels.as_ptr();
+    let mut pic = engine.picture().unwrap();
+    pic.load_raw_static(pixels, 4, 4, ColorSpace::ABGR8888S).unwrap();
+    canvas.add(pic).unwrap();
+    canvas.draw(true).unwrap();
+    canvas.sync().unwrap();
+
+    // SAFETY: the leaked buffer is never freed, and drawing finished.
+    let first = unsafe { ptr.read() };
+    assert_eq!(first >> 24, 0x80, "alpha kept");
+    assert!(
+        (0x7f..=0x80).contains(&(first & 0xff)),
+        "red premultiplied by alpha 0x80 in place, got {first:#010x}"
+    );
+}
+
+#[test]
+fn test_load_pixels_static_strided() {
+    // 2x2 opaque image in rows of 3: the padding column must not show.
+    let engine = Thorvg::init(0).unwrap();
+    let mut canvas = engine.sw_canvas(EngineOption::Default).unwrap();
+    let mut target = vec![0u32; 4];
+    unsafe { canvas.set_target(&mut target, 2, 2, 2, ColorSpace::ABGR8888) }.unwrap();
+
+    const RED: u32 = 0xff00_00ff;
+    const PAD: u32 = 0xffff_0000;
+    let mut pic = engine.picture().unwrap();
+    assert_eq!(
+        pic.load_pixels_static(vec![RED; 5].leak(), 3, 2, 2, ColorSpace::ABGR8888),
+        Err(Error::InvalidArguments),
+        "shorter than stride * h"
+    );
+    assert_eq!(
+        pic.load_pixels_static(vec![RED; 6].leak(), 1, 2, 2, ColorSpace::ABGR8888),
+        Err(Error::InvalidArguments),
+        "stride below width"
+    );
+    pic.load_pixels_static(
+        vec![RED, RED, PAD, RED, RED, PAD].leak(),
+        3,
+        2,
+        2,
+        ColorSpace::ABGR8888,
+    )
+    .unwrap();
+    canvas.add(pic).unwrap();
+    canvas.draw(true).unwrap();
+    canvas.sync().unwrap();
+    drop(canvas);
+    assert_eq!(target, [RED; 4]);
+}
+
+#[test]
+fn test_sw_canvas_rejects_opaque_colorspace_target() {
+    let engine = Thorvg::init(0).unwrap();
+    let mut canvas = engine.sw_canvas(EngineOption::Default).unwrap();
+    let mut buffer = vec![0u32; 4 * 4];
+    for cs in [ColorSpace::XBGR8888, ColorSpace::XRGB8888] {
+        let r = unsafe { canvas.set_target(&mut buffer, 4, 4, 4, cs) };
+        assert_eq!(r, Err(Error::NotSupported));
+    }
 }
 
 // ── Paint user data ────────────────────────────────────────────────

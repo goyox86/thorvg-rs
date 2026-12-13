@@ -68,11 +68,13 @@ impl Rgba {
 /// Pixel layout of a rendering buffer.
 ///
 /// Names the byte order and alpha convention of a canvas target
-/// buffer; passed to the canvas `set_target` APIs. The four `8888`
+/// buffer or of raw image data; passed to the canvas `set_target` APIs
+/// and to [`Picture::load_raw`](crate::Picture::load_raw). The `A…8888`
 /// variants are 32-bit-per-pixel formats where the `S` suffix denotes
 /// straight (non-premultiplied) alpha and the unsuffixed variants use
-/// premultiplied alpha; [`Grayscale8`](Self::Grayscale8) is a single
-/// 8-bit channel.
+/// premultiplied alpha; the `X…8888` variants are 32-bit opaque formats
+/// whose top byte is unused; [`Grayscale8`](Self::Grayscale8) is a
+/// single 8-bit channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ColorSpace {
@@ -89,6 +91,29 @@ pub enum ColorSpace {
     /// Single 8-bit grayscale channel, one byte per pixel. (since
     /// `ThorVG` 1.0.7)
     Grayscale8,
+    /// Opaque color in unused, blue, green, red order; the top byte is
+    /// not treated as alpha.
+    ///
+    /// Accepted by [`Picture::load_raw`](crate::Picture::load_raw),
+    /// where the image overwrites the pixels it fully covers instead
+    /// of blending onto them (the top byte is copied through as is),
+    /// and by the [`WgCanvas`](crate::WgCanvas) surface target. The
+    /// software canvas rejects it as a target with
+    /// [`Error::NotSupported`](crate::Error::NotSupported).
+    ///
+    /// *Experimental in `ThorVG` (since 1.1.3); the API may change.*
+    XBGR8888,
+    /// Opaque color in unused, red, green, blue order; the top byte is
+    /// not treated as alpha.
+    ///
+    /// Accepted by [`Picture::load_raw`](crate::Picture::load_raw),
+    /// where the image overwrites the pixels it fully covers instead
+    /// of blending onto them (the top byte is copied through as is).
+    /// The software canvas rejects it as a target with
+    /// [`Error::NotSupported`](crate::Error::NotSupported).
+    ///
+    /// *Experimental in `ThorVG` (since 1.1.3); the API may change.*
+    XRGB8888,
 }
 
 impl ColorSpace {
@@ -99,6 +124,8 @@ impl ColorSpace {
             ColorSpace::ABGR8888S => sys::Tvg_Colorspace::TVG_COLORSPACE_ABGR8888S,
             ColorSpace::ARGB8888S => sys::Tvg_Colorspace::TVG_COLORSPACE_ARGB8888S,
             ColorSpace::Grayscale8 => sys::Tvg_Colorspace::TVG_COLORSPACE_GRAYSCALE8,
+            ColorSpace::XBGR8888 => sys::Tvg_Colorspace::TVG_COLORSPACE_XBGR8888,
+            ColorSpace::XRGB8888 => sys::Tvg_Colorspace::TVG_COLORSPACE_XRGB8888,
         }
     }
 }

@@ -182,7 +182,7 @@ impl Picture<'_> {
     /// this requires a working filesystem at runtime even though it
     /// compiles under `no_std`. On bare-metal targets with no libc
     /// filesystem it returns an error; embed the asset and use
-    /// [`load_data_static`](Self::load_data_static) instead.
+    /// [`load_data`](Self::load_data) instead.
     ///
     /// # Errors
     ///
@@ -216,8 +216,8 @@ impl Picture<'_> {
     /// for self-contained content. Because `copy` is `true`, the
     /// caller's `data` may be freed as soon as this returns.
     ///
-    /// For zero-copy loading of `'static` buffers (e.g.
-    /// `include_bytes!(...)`), use [`load_data_static`](Self::load_data_static).
+    /// To hand thorvg a buffer without copying it, use
+    /// [`load_data_static`](Self::load_data_static).
     ///
     /// # Errors
     ///
@@ -231,36 +231,59 @@ impl Picture<'_> {
         mime: MimeType,
         resource_path: Option<&str>,
     ) -> Result<()> {
-        load_data_inner(self.raw, data, mime, resource_path, /* copy = */ true)
+        load_data_inner(self.raw, data.as_ptr(), data.len(), mime, resource_path, /* copy = */ true)
     }
 
-    /// Loads a picture from `'static` memory without copying.
+    /// Loads a picture from memory without copying, handing `data` to
+    /// thorvg for good.
     ///
-    /// thorvg borrows `data` (the underlying call passes `copy =
-    /// false`); the `'static` bound enforces at the type level that the
-    /// buffer outlives the picture. Typical use:
-    /// `pic.load_data_static(include_bytes!("logo.svg"), MimeType::Svg, None)`.
+    /// thorvg keeps reading `data` for as long as the picture (or a
+    /// duplicate of it) exists, and some loaders modify it: the Lottie
+    /// loader parses JSON in place. It also expects the text formats to
+    /// be NUL-terminated, so `data` must end with a `0` byte, which is
+    /// not part of the content. Hence `&'static mut`: obtain one from
+    /// `Box::leak`, or from a `StaticCell`-style cell on embedded
+    /// targets. Data in read-only memory, such as `include_bytes!`, has
+    /// to be copied, which is what [`load_data`](Self::load_data) does.
+    ///
+    /// ```
+    /// # let engine = thorvg::Thorvg::init(0).unwrap();
+    /// # let mut pic = engine.picture().unwrap();
+    /// let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>"#;
+    /// let mut buf = svg.to_vec();
+    /// buf.push(0);
+    /// pic.load_data_static(buf.leak(), thorvg::MimeType::Svg, None).unwrap();
+    /// ```
     ///
     /// # Errors
     ///
-    /// Same conditions as [`load_data`](Self::load_data).
+    /// - [`Error::InvalidArguments`] if `data` does not end with a `0`
+    ///   byte, or for any reason [`load_data`](Self::load_data) gives.
+    /// - [`Error::NotSupported`] as for [`load_data`](Self::load_data).
     ///
     /// # Compile-time safety
     ///
     /// ```compile_fail,E0597
     /// let engine = thorvg::Thorvg::init(0).unwrap();
     /// let mut pic = engine.picture().unwrap();
-    /// let local = vec![0u8; 32];
-    /// pic.load_data_static(&local, thorvg::MimeType::Svg, None).unwrap();
+    /// let mut local = vec![0u8; 32];
+    /// pic.load_data_static(&mut local, thorvg::MimeType::Svg, None).unwrap();
     /// // error[E0597]: `local` does not live long enough
     /// ```
     pub fn load_data_static(
         &mut self,
-        data: &'static [u8],
+        data: &'static mut [u8],
         mime: MimeType,
         resource_path: Option<&str>,
     ) -> Result<()> {
-        load_data_inner(self.raw, data, mime, resource_path, /* copy = */ false)
+        // The SVG and Lottie loaders `strlen` borrowed input (the copying
+        // path appends the terminator itself), so it must carry one.
+        let Some((&mut 0, content)) = data.split_last_mut() else {
+            return Err(Error::InvalidArguments);
+        };
+        // `as_mut_ptr`: thorvg may write through this pointer.
+        let len = content.len();
+        load_data_inner(self.raw, content.as_mut_ptr().cast_const(), len, mime, resource_path, false)
     }
 
     /// Loads raw image data (a `w` x `h` pixel buffer), copying `data`
@@ -288,27 +311,76 @@ impl Picture<'_> {
         h: u32,
         cs: crate::ColorSpace,
     ) -> Result<()> {
-        load_raw_inner(self.raw, data, w, h, cs, /* copy = */ true)
+        load_raw_inner(self.raw, data.as_ptr(), data.len(), w, h, cs, /* copy = */ true)
     }
 
-    /// Loads raw image data from `'static` memory without copying.
+    /// Loads raw image data without copying, handing `data` to thorvg
+    /// for good.
     ///
-    /// thorvg borrows `data` (the underlying call passes `copy =
-    /// false`); the `'static` bound enforces at the type level that the
-    /// buffer outlives the picture. Layout requirements match
-    /// [`load_raw`](Self::load_raw).
+    /// thorvg keeps reading `data` for as long as the picture (or a
+    /// duplicate of it) exists, and converts it in place when its
+    /// channel order differs from the canvas's or its alpha is straight
+    /// (`*S` colorspaces), so the buffer's contents change. Hence
+    /// `&'static mut`: obtain one from `Box::leak`, or from a
+    /// `StaticCell`-style cell on embedded targets. Layout requirements
+    /// match [`load_raw`](Self::load_raw); for rows with padding, use
+    /// [`load_pixels_static`](Self::load_pixels_static).
     ///
     /// # Errors
     ///
     /// Same conditions as [`load_raw`](Self::load_raw).
     pub fn load_raw_static(
         &mut self,
-        data: &'static [u32],
+        data: &'static mut [u32],
         w: u32,
         h: u32,
         cs: crate::ColorSpace,
     ) -> Result<()> {
-        load_raw_inner(self.raw, data, w, h, cs, /* copy = */ false)
+        // `as_mut_ptr`: thorvg may write through this pointer.
+        let len = data.len();
+        load_raw_inner(self.raw, data.as_mut_ptr().cast_const(), len, w, h, cs, /* copy = */ false)
+    }
+
+    /// Loads raw image data whose rows may be padded, without copying,
+    /// handing `data` to thorvg for good.
+    ///
+    /// Rows start `stride` pixels apart, and each holds `w` pixels
+    /// followed by padding. `data` must hold `stride * h` elements, the
+    /// last row's padding included. Ownership works as in
+    /// [`load_raw_static`](Self::load_raw_static): thorvg keeps the
+    /// buffer and may convert it in place.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidArguments`] if `w` or `h` is zero,
+    /// `stride` is less than `w`, or `data` is shorter than
+    /// `stride * h`.
+    pub fn load_pixels_static(
+        &mut self,
+        data: &'static mut [u32],
+        stride: u32,
+        w: u32,
+        h: u32,
+        cs: crate::ColorSpace,
+    ) -> Result<()> {
+        // thorvg walks `w` pixels of every row in place; require whole
+        // rows so wide SIMD loops stay inside the buffer too.
+        let needed = u64::from(stride) * u64::from(h);
+        if stride < w || (data.len() as u64) < needed {
+            return Err(Error::InvalidArguments);
+        }
+        Error::from_raw(unsafe {
+            sys::tvg_picture_load_pixels(
+                self.raw,
+                // `as_mut_ptr`: thorvg may write through this pointer.
+                data.as_mut_ptr().cast_const(),
+                stride,
+                w,
+                h,
+                cs.to_raw(),
+                /* user_owned = */ true,
+            )
+        })
     }
 
     /// Resizes the picture content to fit `w` x `h`, preserving aspect
@@ -405,16 +477,20 @@ impl Picture<'_> {
     ///
     /// The closure is stored inside this `Picture` and lives for
     /// the picture's lifetime; calling `set_asset_resolver` again
-    /// replaces the previous closure (and drops it).
+    /// replaces the previous closure (and drops it). A loaded picture
+    /// handed to a canvas or scene keeps its resolver in thorvg, so the
+    /// closure is then leaked rather than freed.
     ///
     /// *Experimental in `ThorVG`; the API may change.*
     ///
     /// Must be called **before** [`Picture::load`] /
     /// [`Picture::load_from_str`]: installing a resolver after the
     /// document is loaded has no effect on that document's assets, and
-    /// thorvg reports it as [`Error::InsufficientCondition`]. If the
-    /// closure returns `None`, thorvg falls back to its built-in
-    /// resolution mechanism for that asset.
+    /// thorvg reports it as [`Error::InsufficientCondition`]. thorvg
+    /// first resolves each asset itself (embedded data, then the
+    /// referenced file) and asks the closure only when that fails. To
+    /// ask the closure first, use
+    /// [`set_overriding_asset_resolver`](Self::set_overriding_asset_resolver).
     ///
     /// ```ignore
     /// pic.set_asset_resolver(|src| {
@@ -440,20 +516,40 @@ impl Picture<'_> {
     where
         F: FnMut(&str) -> Option<(alloc::vec::Vec<u8>, MimeType)> + Send + 'static,
     {
-        // Detach any previous resolver from the C side first.
-        // Without this, replacing `self.resolver` would drop the
-        // old Box while the C side still holds its address — any
-        // asset resolution in between would dereference freed memory.
-        if self.resolver.is_some() {
-            unsafe {
-                sys::tvg_picture_set_asset_resolver(
-                    self.raw,
-                    None,
-                    core::ptr::null_mut(),
-                );
-            }
-            self.resolver = None;
-        }
+        self.install_asset_resolver(resolver, /* fallback = */ true)
+    }
+
+    /// Installs a Rust closure as an external-asset resolver that
+    /// thorvg asks before resolving the asset itself.
+    ///
+    /// thorvg falls back to its own resolution (the referenced file)
+    /// only when the closure returns `None`. Embedded asset data is
+    /// still loaded without asking the closure. In every other respect
+    /// this matches [`set_asset_resolver`](Self::set_asset_resolver):
+    /// only image assets reach the closure, it must be installed before
+    /// loading, and installing it replaces any previous resolver.
+    ///
+    /// *Experimental in `ThorVG` (since 1.1.4); the API may change.*
+    ///
+    /// # Panics
+    ///
+    /// See [`set_asset_resolver`](Self::set_asset_resolver).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InsufficientCondition`] if the picture is
+    /// already loaded.
+    pub fn set_overriding_asset_resolver<F>(&mut self, resolver: F) -> Result<()>
+    where
+        F: FnMut(&str) -> Option<(alloc::vec::Vec<u8>, MimeType)> + Send + 'static,
+    {
+        self.install_asset_resolver(resolver, /* fallback = */ false)
+    }
+
+    fn install_asset_resolver<F>(&mut self, resolver: F, fallback: bool) -> Result<()>
+    where
+        F: FnMut(&str) -> Option<(alloc::vec::Vec<u8>, MimeType)> + Send + 'static,
+    {
         // Heap-allocate the concrete closure and hand thorvg a thin
         // pointer to it.  No `dyn`, no double box: the monomorphized
         // `resolver_trampoline::<F>` casts the pointer back to
@@ -462,21 +558,36 @@ impl Picture<'_> {
         let raw_f: *mut F = alloc::boxed::Box::into_raw(boxed);
         // SAFETY: `Box::into_raw` never returns null.
         let data = unsafe { core::ptr::NonNull::new_unchecked(raw_f.cast::<()>()) };
-        self.resolver = Some(ErasedResolver {
+        let new = ErasedResolver {
             data,
             drop_fn: drop_resolver::<F>,
-        });
-        // SAFETY: `data` references a heap allocation owned by
-        // `self.resolver`; `Picture::Drop` unregisters the resolver
-        // before that allocation is freed, so C never dereferences
-        // a dangling pointer.
+        };
+        // Register the new closure before dropping the old one. thorvg
+        // replaces its stored pointer only on success (it refuses once
+        // the picture is loaded), so on failure it still points at the
+        // old closure, which must stay alive; on success it no longer
+        // references the old one.
         Error::from_raw(unsafe {
             sys::tvg_picture_set_asset_resolver(
                 self.raw,
                 Some(resolver_trampoline::<F>),
                 data.as_ptr().cast::<core::ffi::c_void>(),
+                fallback,
             )
-        })
+        })?;
+        // SAFETY: `data` now lives in `self.resolver`; `Picture::Drop`
+        // unregisters the resolver before that allocation is freed.
+        self.resolver = Some(new);
+        Ok(())
+    }
+
+    /// Drops the resolver closure without unregistering it.
+    ///
+    /// For an owner that has just destroyed the C picture (an animation
+    /// deletes its own), after which thorvg cannot call the closure and
+    /// the handle must not be touched.
+    pub(crate) fn drop_resolver_after_release(&mut self) {
+        self.resolver = None;
     }
 
     /// Removes any previously installed asset resolver.
@@ -486,13 +597,17 @@ impl Picture<'_> {
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`] if the underlying engine reports a failure.
+    /// Returns [`Error::InsufficientCondition`] if the picture is
+    /// already loaded; thorvg then keeps the resolver, so the closure
+    /// stays installed too.
     pub fn clear_asset_resolver(&mut self) -> Result<()> {
-        let r = Error::from_raw(unsafe {
-            sys::tvg_picture_set_asset_resolver(self.raw, None, core::ptr::null_mut())
-        });
+        Error::from_raw(unsafe {
+            sys::tvg_picture_set_asset_resolver(self.raw, None, core::ptr::null_mut(), false)
+        })?;
+        // Only now that thorvg has let go of the pointer (it refuses
+        // once the picture is loaded) is it safe to free the closure.
         self.resolver = None;
-        r
+        Ok(())
     }
 
     /// Retrieves a paint object from the picture scene by its unique ID.
@@ -538,20 +653,25 @@ impl Paint for Picture<'_> {
 
 impl Drop for Picture<'_> {
     fn drop(&mut self) {
-        // Unregister any installed resolver BEFORE freeing the C
-        // handle and our resolver Box.  The C side keeps a pointer
-        // into our Box for asset resolution; if we let the Box drop
-        // first, a subsequent resolution would dereference freed
-        // memory.  This matters for the `owned == false` branch too
-        // because the underlying paint may outlive this wrapper.
-        if self.resolver.is_some() {
-            unsafe {
-                sys::tvg_picture_set_asset_resolver(self.raw, None, core::ptr::null_mut());
-            }
-        }
+        // thorvg keeps a pointer to the resolver closure until the C
+        // picture is gone or the resolver is detached, and it refuses to
+        // detach once the picture is loaded. Free the closure only after
+        // one of the two.
+        let resolver = self.resolver.take();
         if self.owned {
             unsafe {
                 sys::tvg_paint_rel(self.raw);
+            }
+            drop(resolver);
+        } else if let Some(resolver) = resolver {
+            // A canvas or scene owns the C picture now, and it may
+            // outlive this wrapper. If thorvg refuses to detach, it may
+            // still call the closure: leak it rather than free it.
+            let r = unsafe {
+                sys::tvg_picture_set_asset_resolver(self.raw, None, core::ptr::null_mut(), false)
+            };
+            if r != sys::Tvg_Result::TVG_RESULT_SUCCESS {
+                core::mem::forget(resolver);
             }
         }
     }
@@ -560,7 +680,8 @@ impl Drop for Picture<'_> {
 #[allow(clippy::cast_possible_truncation)]
 fn load_data_inner(
     raw: sys::Tvg_Paint,
-    data: &[u8],
+    data: *const u8,
+    len: usize,
     mime: MimeType,
     resource_path: Option<&str>,
     copy: bool,
@@ -570,8 +691,8 @@ fn load_data_inner(
     Error::from_raw(unsafe {
         sys::tvg_picture_load_data(
             raw,
-            data.as_ptr().cast::<core::ffi::c_char>(),
-            data.len() as u32,
+            data.cast::<core::ffi::c_char>(),
+            len as u32,
             mime.as_c_str().as_ptr(),
             rpath_ptr,
             copy,
@@ -581,7 +702,8 @@ fn load_data_inner(
 
 fn load_raw_inner(
     raw: sys::Tvg_Paint,
-    data: &[u32],
+    data: *const u32,
+    len: usize,
     w: u32,
     h: u32,
     cs: crate::ColorSpace,
@@ -598,10 +720,10 @@ fn load_raw_inner(
     let Some(needed) = u64::from(w).checked_mul(u64::from(h)) else {
         return Err(Error::InvalidArguments);
     };
-    if (data.len() as u64) < needed {
+    if (len as u64) < needed {
         return Err(Error::InvalidArguments);
     }
-    Error::from_raw(unsafe { sys::tvg_picture_load_raw(raw, data.as_ptr(), w, h, cs.to_raw(), copy) })
+    Error::from_raw(unsafe { sys::tvg_picture_load_raw(raw, data, w, h, cs.to_raw(), copy) })
 }
 
 /// FFI trampoline that bridges thorvg's C callback to the boxed
