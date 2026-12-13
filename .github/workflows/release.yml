@@ -30,32 +30,46 @@ jobs:
         run: |
           tag="${GITHUB_REF_NAME}"
           case "$tag" in
-            thorvg-sys-v*)
-              version="${tag#thorvg-sys-v}"
-              echo "changelog=thorvg-sys/CHANGELOG.md" >> "$GITHUB_OUTPUT"
-              echo "title=thorvg-sys ${version}" >> "$GITHUB_OUTPUT"
-              echo "latest=false" >> "$GITHUB_OUTPUT"
-              ;;
-            thorvg-v*)
-              version="${tag#thorvg-v}"
-              echo "changelog=thorvg/CHANGELOG.md" >> "$GITHUB_OUTPUT"
-              echo "title=thorvg ${version}" >> "$GITHUB_OUTPUT"
-              echo "latest=true" >> "$GITHUB_OUTPUT"
-              ;;
+            thorvg-sys-v*) crate=thorvg-sys latest=false ;;
+            thorvg-v*)     crate=thorvg     latest=true ;;
             *)
               echo "::error::Unrecognized tag '$tag'"
               exit 1
               ;;
           esac
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          version="${tag#"$crate"-v}"
+
+          # A tag names the crate version it releases, without build
+          # metadata: thorvg-sys 0.5.0+thorvg-1.1.4 is thorvg-sys-v0.5.0.
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag '$tag' must be ${crate}-vX.Y.Z (no build metadata)"
+            exit 1
+          fi
+          manifest="${crate}/Cargo.toml"
+          crate_version=$(awk -F'"' '
+            /^\[/ { p = ($0 == "[package]") }
+            p && /^version *=/ { print $2; exit }
+          ' "$manifest")
+          if [ "${crate_version%%+*}" != "$version" ]; then
+            echo "::error::Tag '$tag' does not match ${manifest} version '${crate_version}' at this commit"
+            exit 1
+          fi
+
+          {
+            echo "changelog=${crate}/CHANGELOG.md"
+            echo "title=${crate} ${version}"
+            echo "latest=${latest}"
+            echo "version=${version}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Slice changelog section
         id: notes
         run: |
           # The sys header is '## [0.2.0+thorvg-1.0.6] - ...' while the tag
-          # carries only '0.2.0', so match '## [<version>' as a prefix.
+          # carries only '0.2.0', so match '## [<version>' followed by ']'
+          # or '+' (a bare prefix would let 0.1.1 match '## [0.1.10]').
           awk -v v="## [${{ steps.meta.outputs.version }}" '
-            index($0, v) == 1 { f = 1; next }
+            index($0, v "]") == 1 || index($0, v "+") == 1 { f = 1; next }
             /^## \[/ { f = 0 }
             f
           ' "${{ steps.meta.outputs.changelog }}" > notes.md
