@@ -59,6 +59,10 @@ jobs:
             /^## \[/ { f = 0 }
             f
           ' "${{ steps.meta.outputs.changelog }}" > notes.md
+          # Credits are reference links ([#14], [@user], [thorvg/thorvg#N])
+          # whose definitions sit at the bottom of the file, outside the
+          # slice. Drop the brackets so GitHub autolinks the bare form.
+          perl -pi -e 's/\[((?:thorvg\/thorvg)?#\d+|@[\w-]+)\](?![(:\[])/$1/g' notes.md
           if [ ! -s notes.md ]; then
             echo "::error::No changelog entry found for ${{ steps.meta.outputs.version }}"
             exit 1
